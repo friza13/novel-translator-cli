@@ -103,15 +103,25 @@ python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
 
 ## 4. Konfigurasi Lingkungan Global (`.env`)
 
-Seluruh pengaturan sistem dikontrol melalui satu berkas `.env` di root folder proyek:
+Seluruh pengaturan sistem dikontrol melalui satu berkas `.env` di root folder proyek. Setiap tier model memiliki endpoint URL dan API key independen:
 
 ```ini
-ROUTER_URL=https://router.prizftm.my.id/v1/chat/completions
-PRIMARY_MODEL=ag/gemini-3.8-flash-high
-SECONDARY_MODEL=cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast
-TERTIARY_MODEL=local-model
-LOCAL_URL=http://127.0.0.1:1234/v1/chat/completions
-USE_LOCAL_TIER3=true
+# TIER 1 (Primary Model & Endpoint)
+TIER1_MODEL=ag/gemini-3.8-flash-high
+TIER1_URL=https://api.example-router.com/v1/chat/completions
+TIER1_API_KEY=your_tier1_api_key
+
+# TIER 2 (Secondary Model & Endpoint - 18+ Uncensored Fallback)
+TIER2_MODEL=cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+TIER2_URL=https://api.example-router.com/v1/chat/completions
+TIER2_API_KEY=your_tier2_api_key
+
+# TIER 3 (Tertiary Model & Endpoint - Local Offline Fallback)
+TIER3_MODEL=local-model
+TIER3_URL=http://127.0.0.1:1234/v1/chat/completions
+TIER3_API_KEY=lm-studio
+
+# Pengaturan Eksekusi & Database
 DEFAULT_WORKERS=4
 DEFAULT_CHUNK_SIZE=35
 DEFAULT_SOURCE_LANG=Korean

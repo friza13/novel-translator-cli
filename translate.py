@@ -6,7 +6,7 @@ Pipeline Translasi Novel Master Multibahasa Terpadu (100% Bebas YAML - Murni .en
 - 1 File Konfigurasi Global Saja: .env (standar proyek software).
 - 1 File Database SQLite Saja: data/novels_cache.db (semua cache novel terpusat di proyek).
 - Fleksibel & Manual: Tentukan berkas input raw/eng (--input) dan lokasi output (--output) secara bebas via CLI.
-- 3-Tier Fallback: Tier 1 (Gemini) -> Tier 2 (Cloudflare Llama) -> Tier 3 (LM Studio Lokal).
+- 3-Tier Independen: Setiap tier memiliki URL endpoint, API key, dan nama model sendiri-sendiri.
 - Circuit Breaker: Berhenti otomatis jika 3 model terkendala dan merakit hasil bab yang sudah jadi.
 - Preservasi Sastra: Menjaga struktur paragraf, tanda baca khusus (<telepati>, em-dash, tilde), anti-drop 100%.
 """
@@ -347,7 +347,10 @@ def main():
         out_epub = os.path.join(out_dir, f"{novel_slug}_ID.epub")
         out_txt = os.path.join(out_dir, f"{novel_slug}_ID.txt")
 
-    # Siapkan Config Dictionary untuk Engine & Builder
+    # Siapkan Config Dictionary untuk Engine & Builder dengan 3-Tier Independen
+    default_router_key = env.get("ROUTER_API_KEY", os.environ.get("HERMES_CUSTOM_ROUTER_PRIZFTM_MY_ID_API_KEY", ""))
+    default_router_url = env.get("ROUTER_URL", "https://router.prizftm.my.id/v1/chat/completions")
+
     cfg = {
         "slug": novel_slug,
         "title": novel_title,
@@ -355,12 +358,22 @@ def main():
         "source_lang": src_lang,
         "target_lang": tgt_lang,
         "target_lang_code": "id" if "indo" in tgt_lang.lower() else "en",
-        "router_url": env.get("ROUTER_URL", "https://router.prizftm.my.id/v1/chat/completions"),
-        "primary_model": env.get("PRIMARY_MODEL", "ag/gemini-3.8-flash-high"),
-        "secondary_model": env.get("SECONDARY_MODEL", "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
-        "tertiary_model": env.get("TERTIARY_MODEL", "local-model"),
-        "local_url": env.get("LOCAL_URL", "http://127.0.0.1:1234/v1/chat/completions"),
-        "use_local_tier3": env.get("USE_LOCAL_TIER3", "true").lower() == "true",
+        
+        # Tier 1 (Primary Model & Endpoint)
+        "tier1_model": env.get("TIER1_MODEL", env.get("PRIMARY_MODEL", "ag/gemini-3.8-flash-high")),
+        "tier1_url": env.get("TIER1_URL", default_router_url),
+        "tier1_api_key": env.get("TIER1_API_KEY", default_router_key),
+
+        # Tier 2 (Secondary Model & Endpoint)
+        "tier2_model": env.get("TIER2_MODEL", env.get("SECONDARY_MODEL", "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast")),
+        "tier2_url": env.get("TIER2_URL", default_router_url),
+        "tier2_api_key": env.get("TIER2_API_KEY", default_router_key),
+
+        # Tier 3 (Tertiary Model / Local LM Studio Endpoint)
+        "tier3_model": env.get("TIER3_MODEL", "local-model"),
+        "tier3_url": env.get("TIER3_URL", env.get("LOCAL_URL", "http://127.0.0.1:1234/v1/chat/completions")),
+        "tier3_api_key": env.get("TIER3_API_KEY", "lm-studio"),
+
         "cover_image": args.cover if args.cover else "",
         "out_epub": out_epub,
         "out_txt": out_txt
