@@ -346,11 +346,13 @@ def execute_translation_job(target_chapters: List[Dict[str, Any]], raw_chapters:
                 log(f"[ERROR] Exception worker pada bab {ch_info['id']}: {e}")
 
     # Kumpulkan seluruh bab dari database terpadu untuk merakit
-    compiled_chapters = []
-    for ch in raw_chapters:
-        cached = cache.get_chapter(ch["id"])
-        if cached and cached.get("paragraphs"):
-            compiled_chapters.append(cached)
+    all_cached = cache.get_all_chapters()
+    compiled_chapters = [c for c in all_cached if c.get("paragraphs")]
+    if not compiled_chapters:
+        for ch in raw_chapters:
+            cached = cache.get_chapter(ch["id"])
+            if cached and cached.get("paragraphs"):
+                compiled_chapters.append(cached)
 
     if circuit_broken and circuit_error:
         print(f"\n\033[91m{'='*85}\033[0m")
@@ -532,11 +534,13 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
             f_choice = input("Pilihan format [0-3]: ").strip()
             fmt_map = {"1": "epub", "2": "txt", "3": "both"}
             if f_choice in fmt_map:
-                compiled = []
-                for ch in raw_chapters:
-                    c = cache.get_chapter(ch["id"])
-                    if c and c.get("paragraphs"):
-                        compiled.append(c)
+                all_cached = cache.get_all_chapters()
+                compiled = [c for c in all_cached if c.get("paragraphs")]
+                if not compiled:
+                    for ch in raw_chapters:
+                        c = cache.get_chapter(ch["id"])
+                        if c and c.get("paragraphs"):
+                            compiled.append(c)
                 if compiled:
                     exported, out_epub, out_txt, mirror_epub = export_ebook_files(
                         compiled, builder, out_dir, novel_slug, fmt_map[f_choice]
@@ -833,11 +837,13 @@ def main():
 
     # Mode Build-Only Langsung
     if args.build_only:
-        compiled = []
-        for ch in raw_chapters:
-            c = cache.get_chapter(ch["id"])
-            if c and c.get("paragraphs"):
-                compiled.append(c)
+        all_cached = cache.get_all_chapters()
+        compiled = [c for c in all_cached if c.get("paragraphs")]
+        if not compiled:
+            for ch in raw_chapters:
+                c = cache.get_chapter(ch["id"])
+                if c and c.get("paragraphs"):
+                    compiled.append(c)
         if compiled:
             exported, out_epub, out_txt, mirror_epub = export_ebook_files(
                 compiled, builder, out_dir, novel_slug, args.format

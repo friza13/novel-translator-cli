@@ -260,7 +260,7 @@ class EbookBuilder:
             if self.asset_dir and os.path.exists(self.asset_dir):
                 for img_fn in sorted(os.listdir(self.asset_dir)):
                     lower = img_fn.lower()
-                    if lower.endswith(('.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg')):
+                    if lower.endswith(('.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg')) and img_fn != os.path.basename(self.cover_path):
                         img_path = os.path.join(self.asset_dir, img_fn)
                         if os.path.isfile(img_path):
                             mime = "image/jpeg"
@@ -279,17 +279,25 @@ class EbookBuilder:
                 c_id = f"ch_{idx:04d}"
                 c_file = f"Text/ch_{idx:04d}.xhtml"
                 raw_t = ch.get("title") or ch.get("raw_title") or ""
-                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+\d+\s*[:\-–—]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
+                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+(\d+)\s*[:\-–—]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
                 if m_pref:
-                    sub = m_pref.group(1).strip()
-                    heading = f"{self.lbl['chapter']} {idx}: {sub}" if sub else f"{self.lbl['chapter']} {idx}"
+                    ch_num_str = m_pref.group(1)
+                    sub = m_pref.group(2).strip()
+                    heading = f"{self.lbl['chapter']} {ch_num_str}: {sub}" if sub else f"{self.lbl['chapter']} {ch_num_str}"
                     esc_subtitle = html.escape(sub) if sub else ""
+                    main_title_h1 = f"{self.lbl['chapter']} {ch_num_str}"
+                elif any(k in raw_t.lower() for k in ["galeri", "catatan", "penutup", "prolog", "epilog", "notice"]):
+                    heading = raw_t
+                    esc_subtitle = ""
+                    main_title_h1 = html.escape(raw_t)
                 elif raw_t:
                     heading = f"{self.lbl['chapter']} {idx}: {raw_t}"
                     esc_subtitle = html.escape(raw_t)
+                    main_title_h1 = f"{self.lbl['chapter']} {idx}"
                 else:
                     heading = f"{self.lbl['chapter']} {idx}"
                     esc_subtitle = ""
+                    main_title_h1 = f"{self.lbl['chapter']} {idx}"
 
                 esc_heading = html.escape(heading)
 
@@ -313,7 +321,7 @@ class EbookBuilder:
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
 <head><title>{esc_heading}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
 <body>
-    <h1 class="chapter-title">{self.lbl['chapter']} {idx}</h1>
+    <h1 class="chapter-title">{main_title_h1}</h1>
     {subtitle_html}
     <div class="chapter-content">
 {body_p}
