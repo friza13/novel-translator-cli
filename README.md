@@ -1,42 +1,54 @@
-# Pipeline Translasi Novel Master (High-Fidelity Indonesian)
+# Pipeline Translasi Novel Master (Universal CLI & Single .env)
 
-Engine penerjemahan web novel & light novel profesional (Korea/Jepang/English) ke Bahasa Indonesia sastra resmi standar penerbitan.
+Engine translasi web novel & light novel profesional (Korea / Jepang / English -> Bahasa Indonesia / Lainnya) dengan arsitektur bersih, bebas berkas konfigurasi ganda, dan terintegrasi dalam 1 folder proyek.
 
-## Arsitektur Proyek
+## Struktur Direktori Proyek
 ```text
 TL_script_novel/
-├── core/
-│   ├── cache.py       # Manajemen SQLite cache inline per novel (cache.db)
-│   ├── engine.py      # Klien AI (Gemini 3.8 Flash High via 9router + Cloudflare Llama 3.3 70B Fallback)
-│   ├── parser.py      # Parser naskah (.epub dan folder .txt), pembersih HTML & regex dialog
-│   └── builder.py     # Assembler EPUB 3 & TXT berstandar publikasi resmi
-├── configs/           # Konfigurasi parameter & prompt per novel
-│   ├── vita_wont_lose.yaml
-│   ├── wolf_slave.yaml
-│   └── hero_regressed.yaml
-├── translate.py       # CLI Entrypoint tunggal
+├── .env                # SATU-SATUNYA berkas konfigurasi global (Model AI, Router, Workers)
+├── .env.example        # Template konfigurasi environment
+├── translate.py        # SATU-SATUNYA script CLI eksekutor
+├── core/               # Modul mesin translasi
+│   ├── cache.py        # Manajemen cache SQLite terpadu
+│   ├── engine.py       # Klien LLM (3-Tier Fallback & Circuit Breaker)
+│   ├── parser.py       # Parser EPUB / TXT & preservasi tanda baca novel
+│   └── builder.py      # Assembler EPUB 3 & TXT berstandar publikasi
+├── data/
+│   └── novels_cache.db # SATU-SATUNYA database SQLite untuk SEMUA novel
 └── README.md
 ```
 
-## Penggunaan (CLI)
+## Penggunaan (Manual I/O CLI)
 
-### 1. Menjalankan Penerjemahan Novel
+### 1. Menentukan Input Naskah & Output Terjemahan Bebas
+Anda dapat mengarahkan input (baik berkas `.epub`, folder `.txt`, maupun berkas tunggal) dan menentukan folder output secara manual:
 ```bash
-# Menggunakan nama konfigurasi novel
-python translate.py --novel vita_wont_lose
+# Contoh 1: Menerjemahkan folder episode TXT
+python translate.py -i "/home/priz/Downloads/Vita_Novel_TXT" -o "/home/priz/Documents/list_novel/vita_wont_lose/indo" --title "Vita Takkan Kalah!" -sl English -tl Indonesian
 
-# Atau tentukan berkas YAML langsung
-python translate.py --config configs/vita_wont_lose.yaml
+# Contoh 2: Menerjemahkan berkas EPUB mentah
+python translate.py -i "/home/priz/Wolf_Slave_RAW.epub" -o "/home/priz/Documents/list_novel/wolf_slave/indo" -sl Korean -tl Indonesian
 ```
 
-### 2. Opsi Perintah Tambahan
-* `--build-only` : Hanya merakit EPUB 3 dan TXT dari cache SQLite tanpa memanggil API AI.
-* `--workers 4` : Menentukan jumlah thread penerjemahan paralel (default: 4).
-* `--limit 10` : Batasi pemrosesan hanya untuk N bab awal (untuk pengetesan).
-* `--force` : Terjemahkan ulang bab meskipun sudah tersimpan di cache.
+### 2. Memeriksa Status Bab & Audit Kualitas
+```bash
+# Melihat tabel bab selesai/belum (seperti Calibre)
+python translate.py -i "/path/to/raw_or_eng" -s
 
-## Fitur Unggulan
-1. **Cache Inline SQLite (`cache.db`)**: Seluruh progres terjemahan tersimpan aman di folder novel masing-masing (`~/Documents/list_novel/<novel>/cache.db`), kebal tumpang-tindih antar novel.
-2. **Anti-Drop & Atomic Chapter**: Bab hanya disimpan ke database jika 100% potongan teks sukses tanpa pemotongan.
-3. **Dual-Mode Prompting**: Beralih otomatis antara *Standard Literary Localizer* dan *Adult Romance Fiction Localizer* untuk memintas filter sensor false-positive.
-4. **Sanitasi Tipografi**: 100% bebas kode HTML bocor (`&#160;`, `&nbsp;`), bebas artefak karakter asing, dan pemisahan dialog per baris.
+# Audit linguistik (deteksi refusal, kebocoran teks asing, entitas HTML)
+python translate.py -i "/path/to/raw_or_eng" --audit
+
+# Melihat teks terjemahan bab tertentu langsung di terminal
+python translate.py -i "/path/to/raw_or_eng" -v 5
+```
+
+### 3. Seleksi Bab Tertentu
+```bash
+# Hanya bab 14 sampai 30
+python translate.py -i "/path/to/raw_or_eng" --chapters 14-30
+```
+
+### 4. Melihat Semua Novel di Database Proyek
+```bash
+python translate.py --list-novels
+```

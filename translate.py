@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 """
 translate.py
-Pipeline Translasi Novel Master Multibahasa Terpadu (Unified CLI):
-- 1 Berkas Konfigurasi Tunggal: novels.yaml di root proyek (mengelola seluruh seri novel).
-- 1 Berkas Database SQLite Tunggal: data/novels_cache.db di dalam proyek.
-- 1 Berkas Environtment: .env untuk kredensial dan default global.
-- 3-Tier Model Fallback: Tier 1 (Gemini) -> Tier 2 (Cloudflare Llama) -> Tier 3 (LM Studio Lokal).
-- Circuit Breaker: Berhenti otomatis jika ketiga model terkendala dan merakit hasil bab yang sudah jadi.
-- Preservasi Penuh: Menjaga struktur paragraf, tanda baca khusus (<telepati>, em-dash, tilde), bebas artefak.
+Pipeline Translasi Novel Master Multibahasa Terpadu (100% Bebas YAML - Murni .env & CLI):
+- 1 File Konfigurasi Global Saja: .env (standar proyek software).
+- 1 File Database SQLite Saja: data/novels_cache.db (semua cache novel terpusat di proyek).
+- Fleksibel & Manual: Tentukan berkas input raw/eng (--input) dan lokasi output (--output) secara bebas via CLI.
+- 3-Tier Fallback: Tier 1 (Gemini) -> Tier 2 (Cloudflare Llama) -> Tier 3 (LM Studio Lokal).
+- Circuit Breaker: Berhenti otomatis jika 3 model terkendala dan merakit hasil bab yang sudah jadi.
+- Preservasi Sastra: Menjaga struktur paragraf, tanda baca khusus (<telepati>, em-dash, tilde), anti-drop 100%.
 """
 
 import os
@@ -16,14 +16,13 @@ import sys
 import re
 import argparse
 import time
-import yaml
-from typing import List, Dict, Any, Set
+import sqlite3
+from typing import List, Dict, Any, Set, Tuple, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from core import NovelCache, TranslationEngine, AllModelsFailedException, NovelParser, EbookBuilder
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_NOVELS_YAML = os.path.join(PROJECT_DIR, "novels.yaml")
 DEFAULT_ENV_FILE = os.path.join(PROJECT_DIR, ".env")
 DEFAULT_DB_FILE = os.path.join(PROJECT_DIR, "data", "novels_cache.db")
 
@@ -35,8 +34,9 @@ REFUSAL_TERMS = [
 ]
 BAD_CALQUES = ["dua detik", "menekukkan tangan", "seperti ini terkena", "berkedip-kedip cepat"]
 
-def load_env_file(env_path: str = DEFAULT_ENV_FILE):
-    """Memuat variabel lingkungan dari file .env jika ada."""
+def load_env_file(env_path: str = DEFAULT_ENV_FILE) -> Dict[str, str]:
+    """Memuat variabel dari berkas .env tunggal."""
+    env_vars = {}
     if os.path.exists(env_path):
         with open(env_path, "r", encoding="utf-8") as f:
             for line in f:
@@ -44,21 +44,25 @@ def load_env_file(env_path: str = DEFAULT_ENV_FILE):
                 if line and not line.startswith("#") and "=" in line:
                     k, v = line.split("=", 1)
                     k, v = k.strip(), v.strip()
+                    env_vars[k] = v
                     if k not in os.environ:
                         os.environ[k] = v
-
-def load_unified_config(yaml_path: str = DEFAULT_NOVELS_YAML) -> dict:
-    if not os.path.exists(yaml_path):
-        raise FileNotFoundError(f"Berkas konfigurasi novels.yaml tidak ditemukan di {yaml_path}")
-    with open(yaml_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return env_vars
 
 def log(msg: str):
     ts = time.strftime("[%Y-%m-%d %H:%M:%S]")
     print(f"{ts} {msg}", flush=True)
 
+def derive_slug(input_path: str, title: str = "") -> str:
+    """Menurunkan identifier slug dari judul atau nama folder/file input."""
+    base = title if title else os.path.basename(os.path.abspath(input_path))
+    base = re.sub(r'\.(?:epub|txt|zip)$', '', base, flags=re.IGNORECASE)
+    base = re.sub(r'\[.*?\]|\(.*?\)', '', base).strip()
+    slug = re.sub(r'[^a-zA-Z0-9]+', '_', base).strip('_').lower()
+    return slug if slug else "novel"
+
 def parse_chapter_selection(selection_str: str, max_count: int) -> Set[int]:
-    """Mengurai string seleksi bab seperti '1,3,5-8,20' menjadi set indeks bab (1-indexed)."""
+    """Mengurai seleksi bab seperti '1,3,5-8,20' menjadi set indeks bab (1-indexed)."""
     selected = set()
     if not selection_str:
         return set(range(1, max_count + 1))
@@ -79,7 +83,7 @@ def parse_chapter_selection(selection_str: str, max_count: int) -> Set[int]:
     return selected
 
 def print_status_table(raw_chapters: List[Dict[str, Any]], cache: NovelCache, novel_title: str, src_lang: str, tgt_lang: str):
-    """Menampilkan tabel status per bab mirip antarmuka Calibre tapi full CLI."""
+    """Menampilkan tabel status per bab di terminal."""
     print(f"\n{'='*85}")
     print(f" STATUS BAB TRANSLASI: {novel_title} [{src_lang} -> {tgt_lang}]")
     print(f"{'='*85}")
@@ -139,30 +143,25 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
         full_text = "\n".join(paras).lower()
 
         ch_issues = []
-        # 1. Cek refusal
         for r in REFUSAL_TERMS:
             if r in full_text:
                 ch_issues.append(f"AI Refusal ('{r}')")
                 break
 
-        # 2. Cek karakter asing jika targetnya bahasa latin
         if check_latin_target:
             if re.search(r'[\u4e00-\u9fff]', full_text):
                 ch_issues.append("Karakter Hanzi")
             if re.search(r'[\uac00-\ud7a3]', full_text):
                 ch_issues.append("Karakter Hangul")
 
-        # 3. Cek kebocoran HTML
         if any(h in full_text for h in ["&#160;", "&nbsp;", "&amp;#160;"]):
             ch_issues.append("Entitas HTML bocor")
 
-        # 4. Cek terjemahan harfiah kaku (jika target Indonesian)
         if "indo" in tgt_lower or tgt_lower == "id":
             for b in BAD_CALQUES:
                 if b in full_text:
                     ch_issues.append(f"Terjemahan kaku ('{b}')")
 
-        # 5. Cek rasio paragraf abnormal
         if raw_count > 0 and (tl_count / raw_count) < 0.38:
             ch_issues.append(f"Teks terpotong ({tl_count}/{raw_count} paras)")
 
@@ -178,11 +177,11 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
         for idx, ch_id, title, issues in issues_found:
             t_disp = (title[:23] + '..') if len(title) > 25 else title
             print(f"{idx:4d} | {ch_id:<20} | {t_disp:<25} | {', '.join(issues)}")
-        print(f"\nTip perbaikan: python translate.py --novel <novel> --chapters {','.join(str(x[0]) for x in issues_found)} --force\n")
+        print(f"\nTip perbaikan: gunakan --chapters {','.join(str(x[0]) for x in issues_found)} --force\n")
     print(f"{'='*85}\n")
 
 def view_chapter(raw_chapters: List[Dict[str, Any]], cache: NovelCache, target_idx: int):
-    """Menampilkan isi lengkap bab terjemahan di terminal untuk ricek manual."""
+    """Menampilkan isi lengkap bab terjemahan di terminal untuk inspeksi langsung."""
     if not (1 <= target_idx <= len(raw_chapters)):
         print(f"Error: Nomor bab harus antara 1 dan {len(raw_chapters)}")
         return
@@ -248,119 +247,165 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     log(f"[DONE]  Bab {ch_id} -> '{id_title}' ({len(translated_paras)} paragraf disimpan)")
     return ch_id, id_title, translated_paras, False
 
-def list_registered_novels(config: dict, cache_db: str):
-    """Menampilkan seluruh novel yang terdaftar dalam berkas konfigurasi tunggal."""
-    print(f"\n{'='*80}")
-    print(f" DAFTAR NOVEL TERDAFTAR (novels.yaml & data/novels_cache.db)")
-    print(f"{'='*80}")
-    print(f"{'Slug':<20} | {'Judul Novel':<35} | {'Bahasa':<12} | {'Cache SQLite'}")
-    print(f"{'-'*20}+-{'-'*35}+-{'-'*12}+-{'-'*15}")
+def list_cached_novels(cache_db: str):
+    """Menampilkan seluruh novel yang tersimpan di dalam data/novels_cache.db."""
+    print(f"\n{'='*75}")
+    print(f" DAFTAR NOVEL DI DATABASE PROYEK ({cache_db})")
+    print(f"{'='*75}")
+    print(f"{'Slug Novel':<25} | {'Total Bab':<12} | {'Total Paragraf Terjemahan'}")
+    print(f"{'-'*25}+-{'-'*12}+-{'-'*28}")
 
-    novels = config.get("novels", {})
-    for slug, n_cfg in novels.items():
-        title = n_cfg.get("title", slug)
-        t_disp = (title[:32] + '..') if len(title) > 34 else title
-        pair = f"{n_cfg.get('source_lang', '?')[:3]}->{n_cfg.get('target_lang', '?')[:3]}"
-        nc = NovelCache(slug, db_path=cache_db)
-        ch_count, p_count = nc.get_stats()
-        print(f"{slug:<20} | {t_disp:<35} | {pair:<12} | {ch_count} bab ({p_count} p)")
-    print(f"{'='*80}\n")
+    if not os.path.exists(cache_db):
+        print("Database belum berisi novel apa pun.")
+        print(f"{'='*75}\n")
+        return
+
+    with sqlite3.connect(cache_db) as conn:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT novel_slug, COUNT(*), COALESCE(SUM(paragraph_count), 0)
+            FROM chapters
+            GROUP BY novel_slug
+            ORDER BY novel_slug
+        """)
+        rows = cur.fetchall()
+        for slug, ch_count, p_count in rows:
+            print(f"{slug:<25} | {ch_count:<12} | {p_count} paragraf")
+    print(f"{'='*75}\n")
 
 def main():
-    parser = argparse.ArgumentParser(description="Pipeline Translasi Novel Master Multibahasa Terpadu CLI")
-    parser.add_argument("--novel", "-n", type=str, help="Nama slug novel (sesuai daftar di novels.yaml)")
-    parser.add_argument("--list-novels", "-l", action="store_true", help="Daftar seluruh novel yang terkonfigurasi")
-    parser.add_argument("--source-lang", "-sl", type=str, help="Override bahasa sumber")
-    parser.add_argument("--target-lang", "-tl", type=str, help="Override bahasa target")
+    parser = argparse.ArgumentParser(description="Pipeline Translasi Novel Master CLI (Manual I/O, 1 .env Global)")
+    parser.add_argument("--input", "-i", type=str, help="Lokasi naskah raw / english (.epub, folder .txt, atau .txt)")
+    parser.add_argument("--output", "-o", type=str, help="Lokasi penyimpanan output (.epub atau folder)")
+    parser.add_argument("--title", "-t", type=str, help="Judul novel (opsional, diambil otomatis jika tidak diisi)")
+    parser.add_argument("--author", "-a", type=str, default="Unknown", help="Nama penulis")
+    parser.add_argument("--slug", type=str, help="Identifier unik novel di database (opsional)")
+    parser.add_argument("--cover", type=str, help="Path ke cover image (.jpg / .png)")
+    parser.add_argument("--source-lang", "-sl", type=str, help="Bahasa asal (misal: Korean, English, Japanese)")
+    parser.add_argument("--target-lang", "-tl", type=str, help="Bahasa tujuan (misal: Indonesian, English)")
     parser.add_argument("--status", "-s", action="store_true", help="Tampilkan tabel status bab per bab")
-    parser.add_argument("--audit", action="store_true", help="Audit linguistik & kualitas hasil terjemahan di cache")
+    parser.add_argument("--audit", action="store_true", help="Audit mutu & kualitas linguistik di database cache")
     parser.add_argument("--view", "-v", type=int, help="Tampilkan isi terjemahan bab tertentu di terminal (1-indexed)")
-    parser.add_argument("--chapters", "-ch", type=str, help="Pilih bab tertentu untuk diterjemahkan (contoh: '1,5,10-15')")
-    parser.add_argument("--build-only", action="store_true", help="Hanya merakit EPUB/TXT dari cache tanpa memanggil AI")
-    parser.add_argument("--workers", "-w", type=int, default=None, help="Jumlah thread paralel")
+    parser.add_argument("--chapters", "-ch", type=str, help="Pilih bab tertentu (contoh: '1-13', '14-100')")
+    parser.add_argument("--build-only", action="store_true", help="Hanya merakit EPUB/TXT dari cache tanpa panggil AI")
+    parser.add_argument("--workers", "-w", type=int, help="Jumlah thread paralel")
     parser.add_argument("--force", action="store_true", help="Paksa terjemahkan ulang bab yang sudah ada di cache")
     parser.add_argument("--limit", type=int, default=0, help="Batasi jumlah bab yang diproses")
+    parser.add_argument("--list-novels", "-l", action="store_true", help="Daftar seluruh novel di database proyek")
 
     args = parser.parse_args()
 
-    # 1. Muat .env dan konfigurasi tunggal novels.yaml
-    load_env_file()
-    try:
-        raw_config = load_unified_config()
-    except Exception as e:
-        print(f"Error: {e}")
-        sys.exit(1)
-
-    unified_db_path = os.environ.get("DATABASE_PATH", DEFAULT_DB_FILE)
-    if not os.path.isabs(unified_db_path):
-        unified_db_path = os.path.join(PROJECT_DIR, unified_db_path)
+    # 1. Muat .env tunggal
+    env = load_env_file()
+    db_path = env.get("DATABASE_PATH", DEFAULT_DB_FILE)
+    if not os.path.isabs(db_path):
+        db_path = os.path.join(PROJECT_DIR, db_path)
 
     # Mode List Novels
     if args.list_novels:
-        list_registered_novels(raw_config, unified_db_path)
+        list_cached_novels(db_path)
         return
 
-    if not args.novel:
-        print("Error: Masukkan slug novel (--novel <nama_slug>).")
-        print("Gunakan: python translate.py --list-novels untuk melihat novel yang terdaftar.")
+    # Validasi Input
+    if not args.input:
+        print("Error: Harap tentukan input novel (--input <path_file_atau_folder>).")
+        print("Contoh: python translate.py -i /home/priz/Downloads/novel_folder -o /home/priz/Documents/list_novel/vita/indo")
+        print("Gunakan: python translate.py --list-novels untuk melihat novel di database.")
         sys.exit(1)
 
-    novel_slug = args.novel
-    novels_dict = raw_config.get("novels", {})
-    if novel_slug not in novels_dict:
-        print(f"Error: Novel '{novel_slug}' tidak ditemukan dalam novels.yaml!")
-        print(f"Pilihan yang tersedia: {', '.join(novels_dict.keys())}")
+    input_path = os.path.abspath(args.input)
+    if not os.path.exists(input_path):
+        print(f"Error: Input path tidak ditemukan: {input_path}")
         sys.exit(1)
 
-    # Gabungkan konfigurasi default global dengan novel spesifik
-    cfg = dict(raw_config.get("defaults", {}))
-    cfg.update(novels_dict[novel_slug])
-    cfg["slug"] = novel_slug
+    # Tentukan parameter novel
+    novel_title = args.title
+    if not novel_title:
+        base_name = os.path.basename(input_path)
+        base_name = re.sub(r'\.(?:epub|txt|zip)$', '', base_name, flags=re.IGNORECASE)
+        base_name = re.sub(r'\[.*?\]|\(.*?\)', '', base_name).strip()
+        novel_title = base_name if base_name else "Novel"
 
-    # Dukungan override bahasa via CLI
-    if args.source_lang:
-        cfg["source_lang"] = args.source_lang
-    if args.target_lang:
-        cfg["target_lang"] = args.target_lang
+    novel_slug = args.slug if args.slug else derive_slug(input_path, novel_title)
+    src_lang = args.source_lang if args.source_lang else env.get("DEFAULT_SOURCE_LANG", "Korean")
+    tgt_lang = args.target_lang if args.target_lang else env.get("DEFAULT_TARGET_LANG", "Indonesian")
+    workers = args.workers if args.workers is not None else int(env.get("DEFAULT_WORKERS", 4))
+    chunk_size = int(env.get("DEFAULT_CHUNK_SIZE", 35))
 
-    workers = args.workers if args.workers is not None else cfg.get("workers", 4)
-    novel_title = cfg.get("title", novel_slug)
-    src_lang = cfg.get("source_lang", "Korean")
-    tgt_lang = cfg.get("target_lang", "Indonesian")
+    # Tentukan lokasi output secara manual/fleksibel
+    if args.output:
+        out_raw = os.path.abspath(args.output)
+        if os.path.isdir(out_raw) or not out_raw.endswith(".epub"):
+            out_dir = out_raw
+            out_epub = os.path.join(out_dir, f"{novel_slug}_ID.epub")
+            out_txt = os.path.join(out_dir, f"{novel_slug}_ID.txt")
+        else:
+            out_epub = out_raw
+            out_txt = os.path.splitext(out_raw)[0] + ".txt"
+    else:
+        out_dir = f"/home/priz/Documents/list_novel/{novel_slug}/indo"
+        out_epub = os.path.join(out_dir, f"{novel_slug}_ID.epub")
+        out_txt = os.path.join(out_dir, f"{novel_slug}_ID.txt")
 
-    # Inisialisasi cache SQLite tunggal terpusat
-    cache = NovelCache(novel_slug, db_path=unified_db_path)
+    # Siapkan Config Dictionary untuk Engine & Builder
+    cfg = {
+        "slug": novel_slug,
+        "title": novel_title,
+        "author": args.author,
+        "source_lang": src_lang,
+        "target_lang": tgt_lang,
+        "target_lang_code": "id" if "indo" in tgt_lang.lower() else "en",
+        "router_url": env.get("ROUTER_URL", "https://router.prizftm.my.id/v1/chat/completions"),
+        "primary_model": env.get("PRIMARY_MODEL", "ag/gemini-3.8-flash-high"),
+        "secondary_model": env.get("SECONDARY_MODEL", "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        "tertiary_model": env.get("TERTIARY_MODEL", "local-model"),
+        "local_url": env.get("LOCAL_URL", "http://127.0.0.1:1234/v1/chat/completions"),
+        "use_local_tier3": env.get("USE_LOCAL_TIER3", "true").lower() == "true",
+        "cover_image": args.cover if args.cover else "",
+        "out_epub": out_epub,
+        "out_txt": out_txt
+    }
+
+    # Inisialisasi komponen
+    cache = NovelCache(novel_slug, db_path=db_path)
     engine = TranslationEngine(cfg)
-    novel_parser = NovelParser(chunk_size=cfg.get("chunk_size", 35))
+    novel_parser = NovelParser(chunk_size=chunk_size)
     builder = EbookBuilder(cfg)
 
     # Muat naskah sumber
-    source_type = cfg.get("source_type", "epub")
-    source_path = cfg.get("source_path", "")
-    if source_type == "epub":
-        raw_chapters = novel_parser.load_from_epub(source_path)
-    elif source_type == "txt_dir":
-        raw_chapters = novel_parser.load_from_txt_dir(source_path, cfg.get("chapter_titles"))
+    if os.path.isdir(input_path):
+        raw_chapters = novel_parser.load_from_txt_dir(input_path)
+    elif input_path.endswith(".epub"):
+        raw_chapters = novel_parser.load_from_epub(input_path)
+    elif input_path.endswith(".txt"):
+        with open(input_path, 'r', encoding='utf-8', errors='ignore') as fp:
+            lines = [l.strip() for l in fp.readlines() if l.strip()]
+        clean_p = [novel_parser.clean_raw_paragraph(l, is_html=False) for l in lines]
+        raw_chapters = [{"id": os.path.basename(input_path), "raw_title": novel_title, "paragraphs": [p for p in clean_p if p], "is_notice": False}]
     else:
-        raise ValueError(f"Tipe sumber tidak dikenal: {source_type}")
+        raise ValueError(f"Format input tidak didukung: {input_path}")
 
-    # Mode Status Table
+    # Mode Status
     if args.status:
         print_status_table(raw_chapters, cache, novel_title, src_lang, tgt_lang)
         return
 
-    # Mode Audit Linguistik
+    # Mode Audit
     if args.audit:
         run_quality_audit(raw_chapters, cache, novel_title, tgt_lang)
         return
 
-    # Mode View Chapter
+    # Mode View
     if args.view:
         view_chapter(raw_chapters, cache, args.view)
         return
 
     # Mode Eksekusi Translasi
-    log(f"=== Menjalankan Pipeline: {novel_title} [{src_lang} -> {tgt_lang}] ===")
+    log(f"=== Menjalankan Pipeline: {novel_title} ({novel_slug}) [{src_lang} -> {tgt_lang}] ===")
+    log(f"Input: {input_path}")
+    log(f"Output: {out_epub}")
+    log(f"Database Cache: {db_path}")
+
     selected_indices = parse_chapter_selection(args.chapters, len(raw_chapters))
     target_chapters = [ch for idx, ch in enumerate(raw_chapters, 1) if idx in selected_indices]
 
@@ -415,8 +460,6 @@ def main():
 
     log(f"Bab lengkap di database terpadu: {len(compiled_chapters)} / {len(raw_chapters)}")
     if compiled_chapters:
-        out_epub = cfg.get("out_epub", f"/home/priz/Documents/list_novel/{novel_slug}/indo/{novel_slug}_ID.epub")
-        out_txt = cfg.get("out_txt", f"/home/priz/Documents/list_novel/{novel_slug}/indo/{novel_slug}_ID.txt")
         builder.build_epub(compiled_chapters, out_epub)
         builder.build_txt(compiled_chapters, out_txt)
         mirror_epub = f"/home/priz/{os.path.basename(out_epub)}"
@@ -426,7 +469,7 @@ def main():
             log(f"Mirror salinan cepat dibuat di: {mirror_epub}")
         except Exception:
             pass
-        log(f"EPUB & TXT tersimpan (Status: {'Parsial' if circuit_broken else 'Lengkap'}): {out_epub}")
+        log(f"EPUB & TXT tersimpan: {out_epub}")
 
 if __name__ == "__main__":
     main()
