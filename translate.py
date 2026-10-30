@@ -2,8 +2,11 @@
 # -*- coding: utf-8 -*-
 """
 translate.py
-Pipeline Translasi Novel Master (Full CLI Engine):
-- Status & List: Melihat status terjemahan bab per bab seperti Calibre (Done/Todo/Rasio paragraf).
+Pipeline Translasi Novel Master Multibahasa (Full CLI Engine):
+- Language-Agnostic: Bebas menerjemahkan dari bahasa apa pun (Korea, Jepang, China, English)
+  ke bahasa target apa pun (Indo, Eng, Prancis, dll.) via config YAML atau argumen CLI.
+- Strict Semantic Fidelity: Mempertahankan 100% makna inti, emosi, dan konteks asli tanpa distorsi sinonim.
+- Status & List: Melihat status terjemahan bab per bab (Done/Todo/Rasio paragraf).
 - Seleksi Bab: Memproses hanya bab tertentu (misal: --chapters 5,10-15 atau --chapters 45).
 - Audit Kualitas: Otomatis mendeteksi refusal AI, kebocoran teks asing, entitas HTML, & terjemahan kaku.
 - Inspeksi Cepat: Melihat isi terjemahan bab langsung di terminal (--view 5).
@@ -24,11 +27,10 @@ from core import NovelCache, TranslationEngine, NovelParser, EbookBuilder
 REFUSAL_TERMS = [
     "tidak dapat menerjemahkan", "konten seksual", "kebijakan keamanan",
     "kebijakan keselamatan", "memuat deskripsi aktivitas seksual", "seksual eksplisit",
-    "pornografi", "materi dewasa", "i cannot translate", "as an ai", "i apologize"
+    "pornografi", "materi dewasa", "i cannot translate", "as an ai", "i apologize",
+    "cannot fulfill", "safety constraints"
 ]
 BAD_CALQUES = ["dua detik", "menekukkan tangan", "seperti ini terkena", "berkedip-kedip cepat"]
-CHINESE_RE = re.compile(r'[\u4e00-\u9fff]')
-KOREAN_RE = re.compile(r'[\uac00-\ud7a3]')
 
 def load_yaml_config(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as f:
@@ -59,13 +61,13 @@ def parse_chapter_selection(selection_str: str, max_count: int) -> Set[int]:
                 selected.add(val)
     return selected
 
-def print_status_table(raw_chapters: List[Dict[str, Any]], cache: NovelCache, novel_title: str):
+def print_status_table(raw_chapters: List[Dict[str, Any]], cache: NovelCache, novel_title: str, src_lang: str, tgt_lang: str):
     """Menampilkan tabel status per bab mirip antarmuka Calibre tapi full CLI."""
-    print(f"\n{'='*80}")
-    print(f" STATUS BAB TRANSLASI: {novel_title}")
-    print(f"{'='*80}")
+    print(f"\n{'='*85}")
+    print(f" STATUS BAB TRANSLASI: {novel_title} [{src_lang} -> {tgt_lang}]")
+    print(f"{'='*85}")
     print(f"{'No':>4} | {'ID / Berkas':<22} | {'Status':<8} | {'Paragraf (Raw->TL)':<18} | {'Judul Bab'}")
-    print(f"{'-'*5}+-{'-'*22}+-{'-'*8}+-{'-'*18}+-{'-'*25}")
+    print(f"{'-'*5}+-{'-'*22}+-{'-'*8}+-{'-'*18}+-{'-'*30}")
 
     done_count = 0
     total_raw_p = 0
@@ -89,20 +91,23 @@ def print_status_table(raw_chapters: List[Dict[str, Any]], cache: NovelCache, no
             title = ch.get("raw_title") or f"Bab {idx}"
             ratio_str = f"{raw_p_count:3d} ->   0"
 
-        title_display = (title[:28] + '..') if len(title) > 30 else title
+        title_display = (title[:30] + '..') if len(title) > 32 else title
         print(f"{idx:4d} | {ch_id:<22} | {status} | {ratio_str:<18} | {title_display}")
 
     pct = (done_count / len(raw_chapters) * 100) if raw_chapters else 0
-    print(f"{'-'*80}")
+    print(f"{'-'*85}")
     print(f"Total: {len(raw_chapters)} Bab | Selesai: {done_count} ({pct:.1f}%) | Belum: {len(raw_chapters) - done_count}")
     print(f"Total Paragraf: {total_raw_p} Raw -> {total_tl_p} Terjemahan")
-    print(f"{'='*80}\n")
+    print(f"{'='*85}\n")
 
-def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, novel_title: str):
-    """Mengecek dan meneliti (audit) seluruh bab terjemahan untuk menemukan kelemahan/anomali."""
-    print(f"\n{'='*80}")
-    print(f" AUDIT MUTU & VALIDASI LINGUISTIK: {novel_title}")
-    print(f"{'='*80}")
+def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, novel_title: str, tgt_lang: str):
+    """Mengecek dan mengaudit kualitas linguistik terjemahan di cache."""
+    print(f"\n{'='*85}")
+    print(f" AUDIT MUTU & VALIDASI LINGUISTIK: {novel_title} (Target: {tgt_lang})")
+    print(f"{'='*85}")
+
+    tgt_lower = tgt_lang.lower()
+    check_latin_target = tgt_lower in ["indonesian", "english", "french", "german", "spanish", "id", "en", "fr"]
 
     issues_found = []
     for idx, ch in enumerate(raw_chapters, 1):
@@ -123,20 +128,22 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
                 ch_issues.append(f"AI Refusal ('{r}')")
                 break
 
-        # 2. Cek karakter asing
-        if CHINESE_RE.search(full_text):
-            ch_issues.append("Karakter Hanzi")
-        if KOREAN_RE.search(full_text):
-            ch_issues.append("Karakter Hangul")
+        # 2. Cek karakter asing jika targetnya bahasa latin
+        if check_latin_target:
+            if re.search(r'[\u4e00-\u9fff]', full_text):
+                ch_issues.append("Karakter Hanzi")
+            if re.search(r'[\uac00-\ud7a3]', full_text):
+                ch_issues.append("Karakter Hangul")
 
         # 3. Cek kebocoran HTML
         if any(h in full_text for h in ["&#160;", "&nbsp;", "&amp;#160;"]):
             ch_issues.append("Entitas HTML bocor")
 
-        # 4. Cek terjemahan harfiah kaku
-        for b in BAD_CALQUES:
-            if b in full_text:
-                ch_issues.append(f"Terjemahan kaku ('{b}')")
+        # 4. Cek terjemahan harfiah kaku (jika target Indonesian)
+        if "indo" in tgt_lower or tgt_lower == "id":
+            for b in BAD_CALQUES:
+                if b in full_text:
+                    ch_issues.append(f"Terjemahan kaku ('{b}')")
 
         # 5. Cek rasio paragraf abnormal
         if raw_count > 0 and (tl_count / raw_count) < 0.38:
@@ -146,7 +153,7 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
             issues_found.append((idx, ch_id, cached.get("title", f"Bab {idx}"), ch_issues))
 
     if not issues_found:
-        print("\033[92m[PASS] SELURUH BAB LENGKAP & LOLOS AUDIT 100%! Tidak ditemukan anomali.\033[0m")
+        print("\033[92m[PASS] SELURUH BAB LENGKAP & LOLOS AUDIT 100%! Tidak ditemukan anomali konteks/format.\033[0m")
     else:
         print(f"\033[91m[PERHATIAN] Ditemukan {len(issues_found)} bab yang memerlukan perbaikan:\033[0m")
         print(f"{'No':>4} | {'ID Berkas':<20} | {'Judul':<25} | {'Catatan Masalah'}")
@@ -155,7 +162,7 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
             t_disp = (title[:23] + '..') if len(title) > 25 else title
             print(f"{idx:4d} | {ch_id:<20} | {t_disp:<25} | {', '.join(issues)}")
         print(f"\nTip perbaikan: python translate.py --novel <novel> --chapters {','.join(str(x[0]) for x in issues_found)} --force\n")
-    print(f"{'='*80}\n")
+    print(f"{'='*85}\n")
 
 def view_chapter(raw_chapters: List[Dict[str, Any]], cache: NovelCache, target_idx: int):
     """Menampilkan isi lengkap bab terjemahan di terminal untuk ricek manual."""
@@ -168,13 +175,13 @@ def view_chapter(raw_chapters: List[Dict[str, Any]], cache: NovelCache, target_i
         print(f"[INFO] Bab {target_idx} ({ch['id']}) belum diterjemahkan.")
         return
 
-    print(f"\n{'='*70}")
+    print(f"\n{'='*75}")
     print(f" BAB {target_idx}: {cached.get('title', ch.get('raw_title', ''))}")
     print(f" ID: {ch['id']} | Total Paragraf: {len(cached['paragraphs'])}")
-    print(f"{'='*70}\n")
+    print(f"{'='*75}\n")
     for p in cached["paragraphs"]:
         print(f"{p}\n")
-    print(f"{'='*70}\n")
+    print(f"{'='*75}\n")
 
 def process_single_chapter(ch_data, parser, engine, cache, force=False):
     ch_id = ch_data["id"]
@@ -222,10 +229,12 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     return ch_id, id_title, translated_paras, False
 
 def main():
-    parser = argparse.ArgumentParser(description="Pipeline Translasi Novel Master CLI")
+    parser = argparse.ArgumentParser(description="Pipeline Translasi Novel Master Multibahasa CLI")
     parser.add_argument("--config", "-c", type=str, help="Path berkas konfigurasi YAML novel")
     parser.add_argument("--novel", "-n", type=str, help="Nama slug novel (configs/<slug>.yaml)")
-    parser.add_argument("--status", "-s", action="store_true", help="Tampilkan tabel status bab per bab (seperti Calibre)")
+    parser.add_argument("--source-lang", "-sl", type=str, help="Override bahasa sumber (misal: Korean, Japanese, English)")
+    parser.add_argument("--target-lang", "-tl", type=str, help="Override bahasa target (misal: Indonesian, English, French)")
+    parser.add_argument("--status", "-s", action="store_true", help="Tampilkan tabel status bab per bab")
     parser.add_argument("--audit", action="store_true", help="Audit linguistik & kualitas hasil terjemahan di cache")
     parser.add_argument("--view", "-v", type=int, help="Tampilkan isi terjemahan bab tertentu di terminal (1-indexed)")
     parser.add_argument("--chapters", "-ch", type=str, help="Pilih bab tertentu untuk diterjemahkan (contoh: '1,5,10-15')")
@@ -246,8 +255,17 @@ def main():
         sys.exit(1)
 
     cfg = load_yaml_config(config_path)
+    
+    # Dukungan override bahasa via CLI
+    if args.source_lang:
+        cfg["source_lang"] = args.source_lang
+    if args.target_lang:
+        cfg["target_lang"] = args.target_lang
+
     novel_slug = cfg.get("slug", "novel")
     novel_title = cfg.get("title", novel_slug)
+    src_lang = cfg.get("source_lang", "Korean")
+    tgt_lang = cfg.get("target_lang", "Indonesian")
 
     db_path = cfg.get("cache_db", f"/home/priz/Documents/list_novel/{novel_slug}/cache.db")
     cache = NovelCache(db_path)
@@ -267,12 +285,12 @@ def main():
 
     # Mode 1: Status Table
     if args.status:
-        print_status_table(raw_chapters, cache, novel_title)
+        print_status_table(raw_chapters, cache, novel_title, src_lang, tgt_lang)
         return
 
     # Mode 2: Audit Linguistik
     if args.audit:
-        run_quality_audit(raw_chapters, cache, novel_title)
+        run_quality_audit(raw_chapters, cache, novel_title, tgt_lang)
         return
 
     # Mode 3: View Chapter
@@ -281,7 +299,7 @@ def main():
         return
 
     # Mode 4: Eksekusi Translasi
-    log(f"=== Menjalankan Pipeline: {novel_title} ===")
+    log(f"=== Menjalankan Pipeline: {novel_title} [{src_lang} -> {tgt_lang}] ===")
     selected_indices = parse_chapter_selection(args.chapters, len(raw_chapters))
     target_chapters = [ch for idx, ch in enumerate(raw_chapters, 1) if idx in selected_indices]
 

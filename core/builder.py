@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
 core/builder.py
-Modul Penyusun E-Book (EPUB 3 & TXT):
+Modul Penyusun E-Book Multibahasa (EPUB 3 & TXT):
 - Merakit bab-bab terjemahan menjadi EPUB 3 berstandar resmi (Litera / Calibre / Apple Books).
+- Sepenuhnya Language-Agnostic: Otomatis menyesuaikan metadata bahasa (dc:language, xml:lang, label TOC & Chapter).
 - Mengintegrasikan cover image, tipografi modern, TOC ganda (nav.xhtml & toc.ncx).
 - Menghasilkan berkas .txt kompilasi lengkap.
 """
@@ -95,16 +96,52 @@ CONTAINER_XML = """<?xml version="1.0" encoding="UTF-8"?>
 </container>
 """
 
+LANG_LABELS = {
+    "id": {
+        "chapter": "Bab",
+        "toc": "Daftar Isi",
+        "title_page": "Halaman Judul",
+        "author": "Penulis",
+        "status": "Status",
+        "complete": "Lengkap",
+        "original_title": "Judul Asli",
+        "synopsis": "Sinopsis"
+    },
+    "en": {
+        "chapter": "Chapter",
+        "toc": "Table of Contents",
+        "title_page": "Title Page",
+        "author": "Author",
+        "status": "Status",
+        "complete": "Complete",
+        "original_title": "Original Title",
+        "synopsis": "Synopsis"
+    },
+    "fr": {
+        "chapter": "Chapitre",
+        "toc": "Table des matières",
+        "title_page": "Page de titre",
+        "author": "Auteur",
+        "status": "Statut",
+        "complete": "Complet",
+        "original_title": "Titre original",
+        "synopsis": "Synopsis"
+    }
+}
+
 class EbookBuilder:
     def __init__(self, metadata: Dict[str, Any]):
         self.meta = metadata
         self.title = metadata.get("title", "Untitled Novel")
         self.raw_title = metadata.get("raw_title", "")
         self.author = metadata.get("author", "Unknown")
-        self.language = metadata.get("language", "id")
+        self.language_code = metadata.get("target_lang_code", metadata.get("language", "id")).lower()
         self.synopsis = metadata.get("synopsis", "")
         self.genres = metadata.get("genres", ["Web Novel"])
         self.cover_path = metadata.get("cover_image", "")
+
+        # Dapatkan label bahasa yang sesuai
+        self.lbl = LANG_LABELS.get(self.language_code, LANG_LABELS["en"])
 
     def build_txt(self, chapters: List[Dict[str, Any]], out_path: str):
         """Menyusun seluruh bab ke dalam satu berkas .txt kompilasi rapi."""
@@ -112,16 +149,16 @@ class EbookBuilder:
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(f"{self.title}\n")
             if self.raw_title:
-                f.write(f"Judul Asli: {self.raw_title}\n")
-            f.write(f"Penulis: {self.author}\n")
-            f.write(f"Total Bab: {len(chapters)}\n")
+                f.write(f"{self.lbl['original_title']}: {self.raw_title}\n")
+            f.write(f"{self.lbl['author']}: {self.author}\n")
+            f.write(f"{self.lbl['status']}: {len(chapters)} {self.lbl['chapter']} ({self.lbl['complete']})\n")
             f.write("=" * 60 + "\n\n")
             if self.synopsis:
-                f.write(f"Sinopsis:\n{self.synopsis}\n\n" + "=" * 60 + "\n\n")
+                f.write(f"{self.lbl['synopsis']}:\n{self.synopsis}\n\n" + "=" * 60 + "\n\n")
 
             for idx, ch in enumerate(chapters, 1):
-                title = ch.get("title") or ch.get("raw_title") or f"Bab {idx}"
-                f.write(f"\n### Bab {idx}: {title} ###\n\n")
+                title = ch.get("title") or ch.get("raw_title") or f"{self.lbl['chapter']} {idx}"
+                f.write(f"\n### {self.lbl['chapter']} {idx}: {title} ###\n\n")
                 for p in ch.get("paragraphs", []):
                     f.write(p + "\n\n")
 
@@ -129,6 +166,7 @@ class EbookBuilder:
         """Menyusun seluruh bab ke dalam satu berkas EPUB 3 standar publikasi."""
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         uid = f"urn:uuid:{abs(hash(self.title))}"
+        lang = self.language_code
 
         with zipfile.ZipFile(out_path, 'w') as zf:
             # 1. mimetype (Wajib pertama dan uncompressed)
@@ -143,9 +181,9 @@ class EbookBuilder:
             if has_cover:
                 with open(self.cover_path, 'rb') as f:
                     zf.writestr("OEBPS/Images/cover.jpg", f.read(), compress_type=zipfile.ZIP_DEFLATED)
-                cover_xhtml = """<?xml version="1.0" encoding="utf-8"?>
+                cover_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="id">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
 <head><title>Cover</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
 <body style="margin:0;padding:0;"><div class="cover-container"><img src="../Images/cover.jpg" alt="Cover"/></div></body>
 </html>"""
@@ -155,15 +193,15 @@ class EbookBuilder:
             synopsis_html = f'<div class="synopsis"><p>{html.escape(self.synopsis)}</p></div>' if self.synopsis else ""
             title_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="id">
-<head><title>Title Page</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
+<head><title>{self.lbl['title_page']}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
 <body>
     <div class="title-page">
         <h1>{html.escape(self.title)}</h1>
         <div class="subtitle">{html.escape(self.raw_title)}</div>
         <div class="meta">
-            <strong>Penulis:</strong> {html.escape(self.author)}<br/>
-            <strong>Status:</strong> {len(chapters)} Bab (Lengkap)<br/>
+            <strong>{self.lbl['author']}:</strong> {html.escape(self.author)}<br/>
+            <strong>{self.lbl['status']}:</strong> {len(chapters)} {self.lbl['chapter']} ({self.lbl['complete']})<br/>
             <strong>Genre:</strong> {html.escape(', '.join(self.genres))}
         </div>
         {synopsis_html}
@@ -182,7 +220,7 @@ class EbookBuilder:
             spine = ['<itemref idref="title-page"/>', '<itemref idref="nav"/>']
             nav_li = []
             ncx_points = [
-                '<navPoint id="np-title" playOrder="1"><navLabel><text>Halaman Judul</text></navLabel><content src="Text/titlepage.xhtml"/></navPoint>'
+                f'<navPoint id="np-title" playOrder="1"><navLabel><text>{self.lbl["title_page"]}</text></navLabel><content src="Text/titlepage.xhtml"/></navPoint>'
             ]
 
             if has_cover:
@@ -193,16 +231,16 @@ class EbookBuilder:
             for idx, ch in enumerate(chapters, 1):
                 c_id = f"ch_{idx:04d}"
                 c_file = f"Text/ch_{idx:04d}.xhtml"
-                ch_title = ch.get("title") or ch.get("raw_title") or f"Bab {idx}"
+                ch_title = ch.get("title") or ch.get("raw_title") or f"{self.lbl['chapter']} {idx}"
                 esc_title = html.escape(ch_title)
 
                 body_p = "\n".join(f"<p>{html.escape(p)}</p>" for p in ch.get("paragraphs", []))
                 ch_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="id">
-<head><title>Bab {idx}: {esc_title}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
+<head><title>{self.lbl['chapter']} {idx}: {esc_title}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
 <body>
-    <h1 class="chapter-title">Bab {idx}</h1>
+    <h1 class="chapter-title">{self.lbl['chapter']} {idx}</h1>
     <h2 class="chapter-subtitle">{esc_title}</h2>
     <div class="chapter-content">
 {body_p}
@@ -212,19 +250,19 @@ class EbookBuilder:
                 zf.writestr(f"OEBPS/{c_file}", ch_xhtml, compress_type=zipfile.ZIP_DEFLATED)
                 manifest.append(f'<item id="{c_id}" href="{c_file}" media-type="application/xhtml+xml"/>')
                 spine.append(f'<itemref idref="{c_id}"/>')
-                nav_li.append(f'<li><a href="{c_file}">Bab {idx}: {esc_title}</a></li>')
-                ncx_points.append(f'<navPoint id="np_{c_id}" playOrder="{idx+1}"><navLabel><text>Bab {idx}: {esc_title}</text></navLabel><content src="{c_file}"/></navPoint>')
+                nav_li.append(f'<li><a href="{c_file}">{self.lbl["chapter"]} {idx}: {esc_title}</a></li>')
+                ncx_points.append(f'<navPoint id="np_{c_id}" playOrder="{idx+1}"><navLabel><text>{self.lbl["chapter"]} {idx}: {esc_title}</text></navLabel><content src="{c_file}"/></navPoint>')
 
             # 7. nav.xhtml
             nav_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="id">
-<head><title>Daftar Isi</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{lang}">
+<head><title>{self.lbl['toc']}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
 <body>
     <nav epub:type="toc" id="toc">
-        <h1>Daftar Isi</h1>
+        <h1>{self.lbl['toc']}</h1>
         <ol>
-            <li><a href="titlepage.xhtml">Halaman Judul</a></li>
+            <li><a href="titlepage.xhtml">{self.lbl['title_page']}</a></li>
             {"".join(nav_li)}
         </ol>
     </nav>
@@ -248,7 +286,7 @@ class EbookBuilder:
         <dc:identifier id="pub-id">{uid}</dc:identifier>
         <dc:title>{html.escape(self.title)}</dc:title>
         <dc:creator>{html.escape(self.author)}</dc:creator>
-        <dc:language>{self.language}</dc:language>
+        <dc:language>{lang}</dc:language>
         <dc:description>{html.escape(self.synopsis)}</dc:description>
         <meta property="dcterms:modified">{datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}</meta>
         {"<meta name='cover' content='cover-img'/>" if has_cover else ""}
