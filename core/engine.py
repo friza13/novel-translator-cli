@@ -80,7 +80,13 @@ ABSOLUTE TRANSLATION PRINCIPLES:
 4. INTEGRITAS STRUKTUR PARAGRAF (ANTI-PEMOTONGAN DIALOG):
    - Wajib mempertahankan struktur pembagian paragraf persis seperti naskah sumber (1:1 korespondensi paragraf).
    - Dilarang memotong percakapan panjang atau monolog menjadi baris/paragraf baru jika aslinya berada dalam satu kesatuan.
-   - Dilarang membuat spasi ke bawah atau baris kosong buatan di tengah-tengah tuturan atau jeda kalimat (“...”) yang tidak ada di naskah aslinya."""
+   - Dilarang membuat spasi ke bawah atau baris kosong buatan di tengah-tengah tuturan atau jeda kalimat (“...”) yang tidak ada di naskah aslinya.
+5. PRESERVASI TANDA BACA KHUSUS:
+   - Wajib mempertahankan tanda baca pembeda tuturan khusus persis seperti aslinya:
+     * Tanda <...>, 〈...〉, 《...》 (telepati, komunikasi batin, suara roh/hewan, atau notifikasi sistem).
+     * Tanda -- atau — (em-dash, jeda bicara, terbata-bata, atau kalimat yang terputus tiba-tiba).
+     * Tanda 『...』, 「...」, [...], (...), dan tanda gelombang ~.
+   - Dilarang keras menghapus atau mengubah tanda baca khusus ini menjadi tanda kutip biasa."""
 
         if is_adult:
             base_prompt += f"""

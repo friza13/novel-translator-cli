@@ -3,7 +3,9 @@
 core/parser.py
 Modul Parser & Sanitizer Naskah Novel:
 - Membaca sumber input: Berkas .epub, folder berkas .txt, atau berkas .txt tunggal.
-- Membersihkan entitas HTML bocor (&#160;, &nbsp;), escape code, dan tag DOM.
+- Preservasi Tanda Baca Khusus: Menjaga 100% tanda baca novel seperti <telepati>, 〈...〉, 《...》,
+  em-dash (-- / —), tanda roh/sistem, tilde (~), dll.
+- Membersihkan sampah scraper: Menghapus karakter siluman zero-width dan watermark angka acak.
 - Anti-Clumping & Anti-Splitting Cerdas: Menjaga keutuhan percakapan panjang dan menjahit
   kembali kutipan/dialog yang terpotong agar tidak menghasilkan spasi/baris kosong buatan.
 """
@@ -15,17 +17,50 @@ import zipfile
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional
 
+# Regex tag HTML standar (hanya menghapus tag DOM nyata, BUKAN tanda kurung siku <telepati>)
+KNOWN_HTML_TAGS_RE = re.compile(
+    r'</?(?:p|div|span|em|strong|b|i|br|a|font|small|sub|sup|label|h[1-6]|ul|li|ol|body|html|head|table|tr|td|th)\b[^>]*>',
+    re.IGNORECASE
+)
+
+# Karakter siluman zero-width buatan scraper
+ZERO_WIDTH_RE = re.compile(r'[\u200b-\u200f\u202a-\u202e\u2060\ufeff]')
+
+# Watermark scraper berupa deretan angka acak berdiri sendiri di satu baris (misal 18294729104)
+SCRAPER_DIGITS_RE = re.compile(r'^\d{6,25}$')
+
 class NovelParser:
     def __init__(self, chunk_size: int = 35):
         self.chunk_size = chunk_size
 
     @staticmethod
-    def clean_raw_paragraph(p_text: str) -> str:
-        """Membersihkan satu baris paragraf mentah."""
-        clean = re.sub(r"<[^>]+>", "", p_text)
+    def clean_raw_paragraph(p_text: str, is_html: bool = True) -> str:
+        """
+        Membersihkan satu baris paragraf mentah tanpa merusak tanda baca khusus
+        seperti <telepati/roh>, em-dash (-- / —), tilde (~), tanda kurung sistem, dll.
+        """
+        if not p_text:
+            return ""
+
+        # 1. Hapus karakter siluman zero-width scraper
+        clean = ZERO_WIDTH_RE.sub('', p_text)
+
+        # 2. Jika sumber berasal dari HTML/EPUB, hapus tag HTML standar
+        # (JANGAN menggunakan regex <[^>]+> buta karena akan menghapus teks <telepati>)
+        if is_html:
+            clean = KNOWN_HTML_TAGS_RE.sub('', clean)
+
+        # 3. Sanitasi entitas spasi kosong HTML
+        clean = clean.replace('\u00a0', ' ').replace('&#160;', '').replace('&nbsp;', '').replace('&amp;#160;', '')
+
+        # 4. Decode entitas HTML lainnya (&lt; -> <, &gt; -> >, &quot; -> ", dll.)
         clean = html.unescape(clean).strip()
-        clean = clean.replace('\u00a0', ' ').replace('&#160;', '').replace('&nbsp;', '').strip()
-        # Normalisasi spasi berlebih
+
+        # 5. Filter sampah scraper berupa deretan angka acak tanpa makna
+        if SCRAPER_DIGITS_RE.match(clean):
+            return ""
+
+        # 6. Normalisasi spasi berlebih di dalam kalimat
         clean = re.sub(r'[ \t]+', ' ', clean)
         return clean
 
@@ -43,6 +78,8 @@ class NovelParser:
                 continue
             l = re.sub(r'^(?:\\n\s*)+', '', l).strip()
             l = l.replace(r'\n', ' ').strip()
+            # Hapus karakter zero-width jika AI memantulkannya kembali
+            l = ZERO_WIDTH_RE.sub('', l)
             l = re.sub(r'[ \t]+', ' ', l)
             if l:
                 cleaned.append(l)
@@ -60,16 +97,17 @@ class NovelParser:
             open_curly = prev.count('“') - prev.count('”')
             open_straight = prev.count('"') % 2 != 0
 
-            # 2. Cek apakah baris sebelumnya berlanjut (menggantung pada elipsis / koma)
+            # 2. Cek apakah baris sebelumnya berlanjut (menggantung pada elipsis / koma / strip em)
             ends_with_hanging = (
                 prev.endswith(',') or 
                 prev.endswith('—') or 
+                prev.endswith('--') or
                 prev.endswith('-') or
                 prev.endswith('...') or
                 prev.endswith('…')
             ) and not (prev.endswith('.”') or prev.endswith('!"') or prev.endswith('?"') or 
                        prev.endswith('.”') or prev.endswith('!”') or prev.endswith('?”') or
-                       prev.endswith('."') or prev.endswith(')"'))
+                       prev.endswith('."') or prev.endswith(')"') or prev.endswith('>'))
 
             # Jika kutipan masih terbuka, sambungkan langsung ke baris sebelumnya
             if open_curly > 0 or open_straight:
@@ -115,12 +153,12 @@ class NovelParser:
                 raw_html = z.read(rel_path).decode('utf-8', errors='ignore')
                 
                 title_m = re.search(r"<h[1-2][^>]*>(.*?)</h[1-2]>", raw_html, re.DOTALL | re.IGNORECASE)
-                raw_title = cls.clean_raw_paragraph(title_m.group(1)) if title_m else ""
+                raw_title = cls.clean_raw_paragraph(title_m.group(1), is_html=True) if title_m else ""
                 
                 p_matches = re.findall(r"<p[^>]*>(.*?)</p>", raw_html, re.DOTALL | re.IGNORECASE)
                 paras = []
                 for p in p_matches:
-                    c = cls.clean_raw_paragraph(p)
+                    c = cls.clean_raw_paragraph(p, is_html=True)
                     if c:
                         paras.append(c)
 
@@ -142,7 +180,9 @@ class NovelParser:
             with open(fpath, 'r', encoding='utf-8', errors='ignore') as fp:
                 lines = [l.strip() for l in fp.readlines() if l.strip()]
             
-            clean_paras = [cls.clean_raw_paragraph(l) for l in lines if cls.clean_raw_paragraph(l)]
+            clean_paras = [cls.clean_raw_paragraph(l, is_html=False) for l in lines]
+            clean_paras = [p for p in clean_paras if p]
+
             title = ""
             if title_mapping and idx in title_mapping:
                 title = title_mapping[idx]
