@@ -2,10 +2,10 @@
 """
 core/engine.py
 Modul Klien LLM Multibahasa dengan 3-Tier Fallback & Circuit Breaker:
-- Tier 1: Primary Model (misal: ag/gemini-3.8-flash-high)
-- Tier 2: Secondary Model (misal: cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast)
-- Tier 3: Tertiary Model (misal: llmgateway:deepseek-v4.1-flash / deepseek-chat)
-- Circuit Breaker: Jika Tier 3 juga gagal (limit, refusal, atau error), pipeline langsung STOP,
+- Tier 1: Primary Model (misal: ag/gemini-3.8-flash-high via 9router)
+- Tier 2: Secondary Model (misal: cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast via 9router)
+- Tier 3: Tertiary Model (misal: Local LLM LM Studio di http://127.0.0.1:1234/v1 atau remote fallback)
+- Circuit Breaker: Jika Tier 3 juga gagal (limit, refusal, atau server lokal mati), pipeline langsung STOP,
   mendiagnosis penyebab kegagalan di tiap tier, dan merakit sisa bab yang sudah selesai.
 """
 
@@ -43,7 +43,11 @@ class TranslationEngine:
         # 3-Tier Model Hierarchy
         self.primary_model = config.get("primary_model", "ag/gemini-3.8-flash-high")
         self.secondary_model = config.get("secondary_model", "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast")
-        self.tertiary_model = config.get("tertiary_model", "llmgateway:deepseek-v4.1-flash")
+        
+        # Tier 3: Bisa berupa model lokal (LM Studio) atau model remote tambahan
+        self.tertiary_model = config.get("tertiary_model", "local-model")
+        self.local_url = config.get("local_url", "http://127.0.0.1:1234/v1/chat/completions")
+        self.use_local_tier3 = config.get("use_local_tier3", True)
 
         # Bahasa Sumber & Target (Dinamis / Multibahasa)
         self.source_lang = config.get("source_lang", "Korean")
@@ -100,8 +104,12 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 return True
         return False
 
-    def _call_api(self, model: str, prompt: str, system_prompt: str) -> Tuple[str, str]:
-        """Melakukan pemanggilan streaming ke API router dengan diagnosis error presisi."""
+    def _call_api(self, model: str, prompt: str, system_prompt: str, url: Optional[str] = None, api_key: Optional[str] = None) -> Tuple[str, str]:
+        """Melakukan pemanggilan streaming ke API (Cloud Router maupun Local LM Studio)."""
+        target_url = url if url else self.router_url
+        auth_key = api_key if api_key is not None else self.api_key
+        is_local = "127.0.0.1" in target_url or "localhost" in target_url
+
         payload = {
             "model": model,
             "messages": [
@@ -113,7 +121,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         }
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}",
+            "Authorization": f"Bearer {auth_key}" if auth_key else "Bearer lm-studio",
             "User-Agent": "Mozilla/5.0"
         }
         
@@ -121,12 +129,12 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         for attempt in range(2):
             try:
                 req = urllib.request.Request(
-                    self.router_url,
+                    target_url,
                     data=json.dumps(payload).encode("utf-8"),
                     headers=headers
                 )
                 res = []
-                with urllib.request.urlopen(req, timeout=40) as resp:
+                with urllib.request.urlopen(req, timeout=60 if is_local else 40) as resp:
                     for line in resp:
                         l = line.decode("utf-8", errors="ignore").strip()
                         if l.startswith("data: ") and l != "data: [DONE]":
@@ -155,8 +163,14 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 else:
                     last_error = f"HTTP {e.code} Error"
                 time.sleep(1)
-            except (socket.timeout, urllib.error.URLError) as e:
-                last_error = f"Network Timeout / Koneksi Terputus ({e})"
+            except urllib.error.URLError as e:
+                if is_local and "refused" in str(e).lower():
+                    last_error = "Server LM Studio Lokal (http://127.0.0.1:1234) belum aktif / offline"
+                else:
+                    last_error = f"Koneksi Gagal / URLError ({e})"
+                time.sleep(1)
+            except (socket.timeout, TimeoutError):
+                last_error = "Timeout / Batas waktu request habis"
                 time.sleep(1)
             except Exception as e:
                 last_error = f"Exception: {e}"
@@ -178,7 +192,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         failures = {}
 
         # =====================================================================
-        # TIER 1: PRIMARY MODEL (e.g. Gemini 3.8 Flash High)
+        # TIER 1: PRIMARY MODEL (e.g. Gemini 3.8 Flash High via 9router)
         # =====================================================================
         out1, err1 = self._call_api(
             self.primary_model,
@@ -202,7 +216,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             failures[f"Tier 1 ({self.primary_model})"] = err1
 
         # =====================================================================
-        # TIER 2: SECONDARY MODEL (e.g. Cloudflare Llama 3.3 70B Fast)
+        # TIER 2: SECONDARY MODEL (e.g. Cloudflare Llama 3.3 70B Fast via 9router)
         # =====================================================================
         if self.secondary_model:
             out2, err2 = self._call_api(
@@ -217,9 +231,22 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             failures["Tier 2"] = "Model tidak dikonfigurasi"
 
         # =====================================================================
-        # TIER 3: TERTIARY MODEL (e.g. DeepSeek / Qwen)
+        # TIER 3: TERTIARY MODEL (Local LM Studio di 127.0.0.1:1234 atau Remote)
         # =====================================================================
-        if self.tertiary_model:
+        if self.use_local_tier3:
+            tier3_label = f"Tier 3 Local LM Studio ({self.local_url})"
+            out3, err3 = self._call_api(
+                self.tertiary_model,
+                user_prompt,
+                self.get_system_prompt(is_adult=True),
+                url=self.local_url,
+                api_key="lm-studio"
+            )
+            if out3:
+                return out3
+            failures[tier3_label] = err3
+        elif self.tertiary_model:
+            tier3_label = f"Tier 3 Remote ({self.tertiary_model})"
             out3, err3 = self._call_api(
                 self.tertiary_model,
                 user_prompt,
@@ -227,7 +254,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             )
             if out3:
                 return out3
-            failures[f"Tier 3 ({self.tertiary_model})"] = err3
+            failures[tier3_label] = err3
         else:
             failures["Tier 3"] = "Model tidak dikonfigurasi"
 

@@ -6,9 +6,12 @@ source_lang: "English"
 target_lang: "Indonesian"
 target_lang_code: "id"
 
+# 3-Tier Model Hierarchy
 primary_model: "ag/gemini-3.8-flash-high"
 secondary_model: "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-tertiary_model: "llmgateway:deepseek-v4.1-flash"
+use_local_tier3: true
+local_url: "http://127.0.0.1:1234/v1/chat/completions"
+tertiary_model: "local-model"
 
 source_type: "txt_dir"
 source_path: "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100 (missing bonus c1~5) [Complete][RequiemTranslations] 비타는 지지 않아!"
