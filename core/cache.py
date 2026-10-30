@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-Modul Manajemen Cache SQLite untuk Pipeline Translasi Novel
-Menyimpan hasil terjemahan bab per bab dalam berkas database SQLite tunggal (cache.db)
-yang diletakkan secara inline di folder masing-masing novel.
+core/cache.py
+Modul Manajemen Cache SQLite Inline untuk Novel.
+Menyimpan bab hasil terjemahan di cache.db dalam folder novel masing-masing.
 """
 
 import json
@@ -12,8 +12,8 @@ from typing import Optional, List, Dict, Any, Tuple
 
 class NovelCache:
     def __init__(self, db_path: str):
-        self.db_path = db_path
-        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self.db_path = os.path.abspath(db_path)
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()
 
     def _init_db(self):
@@ -32,7 +32,7 @@ class NovelCache:
             conn.commit()
 
     def get_chapter(self, filename: str) -> Optional[Dict[str, Any]]:
-        """Mengambil bab dari cache SQLite."""
+        """Mengambil bab dari database SQLite jika ada."""
         with sqlite3.connect(self.db_path) as conn:
             cur = conn.cursor()
             cur.execute(
@@ -56,7 +56,7 @@ class NovelCache:
             }
 
     def set_chapter(self, filename: str, title: str, raw_title: str, paragraphs: List[str]):
-        """Menyimpan atau memperbarui bab terjemahan ke SQLite."""
+        """Menyimpan atau memperbarui bab ke database SQLite."""
         paras_json = json.dumps(paragraphs, ensure_ascii=False)
         with sqlite3.connect(self.db_path) as conn:
             cur = conn.cursor()
