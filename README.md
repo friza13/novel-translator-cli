@@ -9,10 +9,10 @@ Engine translasi web novel & light novel profesional (Korea / Jepang / English -
 ```text
 TL_script_novel/
 ├── .env                # SATU-SATUNYA berkas konfigurasi global (Model AI, Router, Workers)
-├── .env.example        # Template konfigurasi environment
-├── translate.py        # SATU-SATUNYA biner script CLI eksekutor
+├── .env.example        # Template konfigurasi environment (aman publik)
+├── translate.py        # SATU-SATUNYA script CLI eksekutor
 ├── core/               # Modul mesin translasi
-│   ├── cache.py        # Manajemen cache SQLite terpadu (data/novels_cache.db)
+│   ├── cache.py        # Database SQLite terpadu (data/novels_cache.db)
 │   ├── engine.py       # Klien LLM (3-Tier Fallback & Circuit Breaker)
 │   ├── parser.py       # Parser EPUB / TXT & preservasi tanda baca novel
 │   └── builder.py      # Assembler EPUB 3 & TXT berstandar publikasi
@@ -27,116 +27,151 @@ TL_script_novel/
 
 | Opsi / Flag | Argumen | Fungsi & Keterangan |
 | :--- | :--- | :--- |
-| **`-i`**, **`--input`** | `<path>` | **(Wajib)** Lokasi naskah sumber. Bisa berkas `.epub`, folder berisi berkas `.txt` bab, atau berkas `.txt` tunggal. |
-| **`-o`**, **`--output`** | `<path>` | Lokasi tujuan penyimpanan berkas hasil translasi (folder atau path berkas `.epub`). Jika dikosongkan, otomatis disimpan ke `~/Documents/list_novel/<slug>/indo/`. |
-| **`-t`**, **`--title`** | `"<judul>"` | Judul novel. Jika dikosongkan, otomatis diekstrak dari metadata EPUB atau nama folder/berkas input. |
+| **`-n`**, **`--novel`** | `<slug>` | Nama slug novel yang sudah terdaftar di database (contoh: `vita_wont_lose`, `wolf_slave`). Jika menggunakan flag ini, path input dan setting otomatis dimuat dari database. |
+| **`-i`**, **`--input`** | `<path>` | Lokasi naskah sumber (berkas `.epub`, folder `.txt`, atau berkas tunggal `.txt`). |
+| **`-o`**, **`--output`** | `<path>` | Lokasi folder/berkas penyimpanan hasil translasi (default: `~/Documents/list_novel/<slug>/indo/`). |
+| **`-t`**, **`--title`** | `"<judul>"` | Judul novel (opsional, otomatis diekstrak jika dikosongkan). |
 | **`-a`**, **`--author`** | `"<penulis>"` | Nama penulis novel (default: `"Unknown"`). |
-| **`--slug`** | `<nama_slug>` | Pengenal unik novel di dalam database SQLite (default: otomatis diturunkan dari judul novel). |
-| **`--cover`** | `<path_gambar>` | Lokasi berkas gambar sampul (`.jpg` atau `.png`) untuk disematkan ke dalam berkas EPUB. |
-| **`-sl`**, **`--source-lang`** | `<bahasa>` | Bahasa asal naskah (contoh: `Korean`, `English`, `Japanese`). Default diambil dari `.env`. |
-| **`-tl`**, **`--target-lang`** | `<bahasa>` | Bahasa tujuan terjemahan (contoh: `Indonesian`, `English`, `French`). Default diambil dari `.env`. |
-| **`-m`**, **`--menu`** | *(Flag)* | **Mode Interaktif Terminal (TUI/Menu):** Membuka menu navigasi interaktif (ketik `1` lihat status, `2` view bab, `3` pilih bab, `0` keluar). |
-| **`-s`**, **`--status`** | *(Flag)* | Menampilkan tabel status bab per bab (seperti Calibre: nomor, status `[DONE]`/`[TODO]`, rasio paragraf, dan judul bab). |
-| **`--audit`** | *(Flag)* | Menjalankan audit mutu linguistik terhadap seluruh bab yang sudah diterjemahkan di database. |
-| **`-v`**, **`--view`** | `<nomor_bab>` | Membaca isi lengkap teks terjemahan bab tertentu langsung di layar terminal (1-indexed). |
-| **`-ch`**, **`--chapters`** | `<range>` | Memproses hanya bab tertentu (contoh: `1-13`, `14-30`, atau bab acak `5,12,20-25`). |
-| **`--build-only`** | *(Flag)* | Hanya merakit ulang berkas EPUB & TXT dari database cache tanpa memanggil API AI (super cepat). |
-| **`-w`**, **`--workers`** | `<angka>` | Jumlah worker/thread paralel untuk menerjemahkan (default: diambil dari `.env`, biasanya `4`). |
+| **`--slug`** | `<slug>` | Pengenal unik novel di dalam database SQLite. |
+| **`--cover`** | `<path>` | Berkas gambar sampul (`.jpg` / `.png`) untuk disematkan ke berkas EPUB. |
+| **`-sl`**, **`--source-lang`**| `<bahasa>` | Bahasa asal naskah (contoh: `Korean`, `English`, `Japanese`). |
+| **`-tl`**, **`--target-lang`**| `<bahasa>` | Bahasa tujuan terjemahan (contoh: `Indonesian`, `English`, `French`). |
+| **`-f`**, **`--format`** | `epub`/`txt`/`both` | Format ekspor berkas: `epub` (EPUB 3 saja), `txt` (TXT saja), atau `both` (keduanya). Default: `both`. |
+| **`-m`**, **`--menu`** | *(Flag)* | Membuka Menu Interaktif Terminal (TUI) bertingkat (Library -> Novel Actions). |
+| **`--add-novel`** | *(Flag)* | Mendaftarkan novel baru ke database proyek via CLI flag tanpa langsung menerjemahkan. |
+| **`-s`**, **`--status`** | *(Flag)* | Menampilkan tabel status bab per bab (seperti Calibre: nomor, status `[DONE]`/`[TODO]`, rasio paragraf, judul). |
+| **`--audit`** | *(Flag)* | Menjalankan audit mutu linguistik terhadap seluruh bab yang tersimpan di cache. |
+| **`-v`**, **`--view`** | `<nomor_bab>`| Membaca isi lengkap teks terjemahan bab tertentu langsung di layar terminal (1-indexed). |
+| **`-ch`**, **`--chapters`**| `<range>` | Memproses hanya bab tertentu (contoh: `1-13`, `14-30`, atau bab acak `5,12,20-25`). |
+| **`--build-only`** | *(Flag)* | Hanya merakit berkas EPUB & TXT dari database cache tanpa memanggil API AI (super cepat). |
+| **`-w`**, **`--workers`** | `<angka>` | Jumlah worker/thread paralel untuk menerjemahkan (default: dari `.env`, disarankan `4`). |
 | **`--force`** | *(Flag)* | Memaksa menerjemahkan ulang bab yang sudah tersimpan di database cache. |
 | **`--limit`** | `<angka>` | Membatasi jumlah bab yang diproses dalam satu sesi eksekusi. |
-| **`-l`**, **`--list-novels`** | *(Flag)* | Menampilkan daftar seluruh novel beserta total bab dan paragraf yang tersimpan di `novels_cache.db`. |
+| **`-l`**, **`--list-novels`**| *(Flag)* | Menampilkan ringkasan daftar seluruh novel beserta total bab dan paragraf di database proyek. |
 | **`-h`**, **`--help`** | *(Flag)* | Menampilkan ringkasan bantuan perintah CLI. |
 
 ---
 
-## 3. Contoh Penggunaan Perintah Sehari-hari
+## 3. Mode Menu Interaktif Terminal (Interactive TUI Menu)
 
-### A. Menjalankan Mode Menu Interaktif (TUI Menu: 1, 2, 3, 0 Kembali)
-Cukup arahkan input naskah tanpa argumen aksi tambahan, atau gunakan flag `-m` / `--menu`:
+Cukup jalankan perintah tanpa argumen apa pun:
 ```bash
-python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --menu
+python translate.py
 ```
-Di dalam menu ini Anda cukup mengetik angka:
-* `1` : Menampilkan tabel status seluruh bab (ala Calibre).
-* `2` : Membaca isi teks bab tertentu langsung di layar.
-* `3` : Memilih bab tertentu untuk diterjemahkan (misal `14-30`).
-* `4` : Menerjemahkan otomatis seluruh bab yang belum selesai (*Auto-TODO*).
-* `5` : Menjalankan audit mutu teks (cek refusal / kebocoran teks / kejanggalan).
-* `6` : Merakit ulang berkas EPUB 3 & TXT dari cache.
-* `0` : Keluar kembali ke terminal.
+atau:
+```bash
+python translate.py --menu
+```
 
-### B. Melihat Daftar Novel di Database Proyek
+### Level 1: Library Manager
+Menampilkan daftar seluruh novel yang ada di database proyek:
+* Ketik **nomor novel** (misal `1`, `2`, `3`) untuk membuka menu aksi novel tersebut.
+* Ketik **`A`** untuk mendaftarkan novel baru (input path naskah, judul, bahasa, dan folder output).
+* Ketik **`0`** untuk keluar ke terminal.
+
+### Level 2: Novel Action Menu
+Setelah memilih novel, muncul menu aksi khusus novel tersebut:
+* **`[1]`** : Melihat tabel status seluruh bab (list & progress ala Calibre).
+* **`[2]`** : Membaca teks hasil terjemahan bab tertentu langsung di layar terminal.
+* **`[3]`** : Menerjemahkan bab tertentu berdasarkan nomor/rentang (misal `14-30`).
+* **`[4]`** : Menerjemahkan otomatis seluruh bab yang belum selesai (*Auto-TODO*).
+* **`[5]`** : Menjalankan audit mutu linguistik (cek refusal AI, karakter asing, kode HTML bocor).
+* **`[6]`** : Ekspor berkas hasil terjemahan (bisa pilih: EPUB saja, TXT saja, atau Keduanya).
+* **`[0]`** : Kembali ke Level 1 (Library Manager).
+
+---
+
+## 4. Contoh Penggunaan Flag Mode (Untuk Skrip Otomasi / Agent)
+
+### A. Melihat Daftar Koleksi Novel di Database
 ```bash
 python translate.py --list-novels
 ```
 
-### C. Memeriksa Status Bab (Satu Perintah Langsung)
+### B. Mendaftarkan Novel Baru ke Database
 ```bash
-python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --status
-```
-
-### C. Menerjemahkan Bab Tertentu (Batch Bertahap)
-```bash
-# Menerjemahkan bab 1 sampai 13 dari English ke Indonesian
-python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
+python translate.py --add-novel \
+                   -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
                    -o "/home/priz/Documents/list_novel/vita_wont_lose/indo" \
                    --title "[TS] Vita Takkan Kalah!" \
-                   -sl English -tl Indonesian \
-                   --chapters 1-13 -w 4
-
-# Melanjutkan bab 14 sampai 30
-python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
-                   --chapters 14-30
+                   --slug vita_wont_lose \
+                   -sl English -tl Indonesian
 ```
 
-### D. Audit Kualitas Terjemahan
-Memeriksa apakah ada bab yang terkena penolakan AI, kebocoran teks asing, atau kode HTML bocor:
+### C. Memeriksa Status Bab (Cukup Sebutkan Nama Slug Novel)
 ```bash
-python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --audit
+python translate.py --novel vita_wont_lose --status
 ```
 
-### E. Membaca/Inspeksi Bab Tertentu di Terminal
+### D. Menerjemahkan Bab Tertentu Secara Fleksibel
 ```bash
-# Membaca isi Bab 5 langsung di terminal
-python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --view 5
+# Menerjemahkan bab 14 sampai 30
+python translate.py --novel vita_wont_lose --chapters 14-30
+
+# Menerjemahkan langsung menggunakan path input bebas
+python translate.py -i "/home/priz/Wolf_Beastkin_Slave_RAW.epub" \
+                   -o "/home/priz/Documents/list_novel/wolf_slave/indo" \
+                   --chapters 1-10 -w 4
 ```
 
-### F. Menerjemahkan Ulang Bab yang Bermasalah
+### E. Memilih Format Ekspor (EPUB saja, TXT saja, atau Keduanya)
 ```bash
-# Menimpa ulang bab 82 dan 92 saja
-python translate.py -i "/home/priz/Wolf_Beastkin_Slave_RAW.epub" --chapters 82,92 --force
+# Ekspor hanya EPUB 3:
+python translate.py --novel vita_wont_lose --build-only --format epub
+
+# Ekspor hanya TXT:
+python translate.py --novel vita_wont_lose --build-only --format txt
+
+# Ekspor keduanya (default):
+python translate.py --novel vita_wont_lose --build-only --format both
 ```
 
-### G. Merakit Ulang EPUB & TXT Tanpa Panggil AI
+### F. Membaca/Inspeksi Bab Tertentu Langsung di Terminal
 ```bash
-python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
-                   -o "/home/priz/Documents/list_novel/vita_wont_lose/indo" \
-                   --build-only
+python translate.py --novel vita_wont_lose --view 5
+```
+
+### G. Audit Kualitas Terjemahan di Database
+```bash
+python translate.py --novel vita_wont_lose --audit
+```
+
+### H. Menerjemahkan Ulang Bab yang Bermasalah (Force Re-translate)
+```bash
+python translate.py --novel vita_wont_lose --chapters 11 --force
 ```
 
 ---
 
-## 4. Konfigurasi Lingkungan Global (`.env`)
+## 5. Konfigurasi Lingkungan Global (`.env`)
 
 Seluruh pengaturan sistem dikontrol melalui satu berkas `.env` di root folder proyek. Setiap tier model memiliki endpoint URL dan API key independen:
 
 ```ini
-# TIER 1 (Primary Model & Endpoint)
+# ==============================================================================
+# TIER 1: PRIMARY MODEL (Penerjemah Utama Berkecepatan & Berkualitas Tinggi)
+# ==============================================================================
 TIER1_MODEL=ag/gemini-3.8-flash-high
 TIER1_URL=https://api.example-router.com/v1/chat/completions
 TIER1_API_KEY=your_tier1_api_key
 
-# TIER 2 (Secondary Model & Endpoint - 18+ Uncensored Fallback)
+# ==============================================================================
+# TIER 2: SECONDARY MODEL (Fallback Khusus Adegan Dewasa 18+ Tanpa Sensor)
+# ==============================================================================
 TIER2_MODEL=cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast
 TIER2_URL=https://api.example-router.com/v1/chat/completions
 TIER2_API_KEY=your_tier2_api_key
 
-# TIER 3 (Tertiary Model & Endpoint - Local Offline Fallback)
+# ==============================================================================
+# TIER 3: TERTIARY MODEL (Fallback Offline / Local LLM LM Studio / Ollama)
+# ==============================================================================
 TIER3_MODEL=local-model
 TIER3_URL=http://127.0.0.1:1234/v1/chat/completions
 TIER3_API_KEY=lm-studio
 
-# Pengaturan Eksekusi & Database
+# ==============================================================================
+# PENGATURAN DEFAULT PIPELINE & DATABASE
+# ==============================================================================
 DEFAULT_WORKERS=4
 DEFAULT_CHUNK_SIZE=35
 DEFAULT_SOURCE_LANG=Korean
@@ -146,10 +181,10 @@ DATABASE_PATH=data/novels_cache.db
 
 ---
 
-## 5. Fitur Unggulan Sistem
+## 6. Fitur Unggulan Sistem
 
 1. **3-Tier Cascade Fallback:**
-   * **Tier 1:** Gemini 3.8 Flash High (Primary via 9router).
+   * **Tier 1:** Gemini 3.8 Flash High (Primary via Router).
    * **Tier 2:** Cloudflare Llama 3.3 70B Fast (Fallback adegan 18+ tanpa sensor).
    * **Tier 3:** LM Studio Lokal (`127.0.0.1:1234`) untuk pemrosesan offline tanpa internet.
 2. **Circuit Breaker:** Jika ketiga model mengalami gangguan (limit/refusal/offline), pipeline otomatis **berhenti dengan aman (*graceful halt*)**, mendiagnosis error per model di terminal, dan langsung merakit EPUB/TXT dari bab yang telah selesai.
