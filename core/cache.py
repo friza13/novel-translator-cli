@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """
 core/cache.py
-Modul Manajemen Cache SQLite Tunggal Terpadu (Unified Database):
-Menyimpan seluruh riwayat terjemahan semua novel dalam SATU berkas database
-di dalam folder proyek: data/novels_cache.db.
-Tiap novel dipisahkan secara aman melalui kolom novel_slug (PRIMARY KEY: novel_slug, filename).
+Modul Manajemen Database SQLite Terpadu (Single SQLite Database):
+Menyimpan seluruh data dan status novel serta riwayat terjemahan bab di dalam satu berkas:
+data/novels_cache.db.
+
+Tabel:
+1. 'novels'   : Metadata novel, sumber input, lokasi output, bahasa, dan statistik.
+2. 'chapters' : Teks hasil translasi bab per bab (PRIMARY KEY: novel_slug, filename).
 """
 
 import json
@@ -15,7 +18,7 @@ from typing import Optional, List, Dict, Any, Tuple
 DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "novels_cache.db")
 
 class NovelCache:
-    def __init__(self, novel_slug: str, db_path: str = DEFAULT_DB_PATH):
+    def __init__(self, novel_slug: str = "", db_path: str = DEFAULT_DB_PATH):
         self.novel_slug = novel_slug
         self.db_path = os.path.abspath(db_path)
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
@@ -24,6 +27,7 @@ class NovelCache:
     def _init_db(self):
         with sqlite3.connect(self.db_path) as conn:
             cur = conn.cursor()
+            # 1. Tabel Chapters
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS chapters (
                     novel_slug TEXT,
@@ -36,8 +40,29 @@ class NovelCache:
                     PRIMARY KEY (novel_slug, filename)
                 )
             """)
+            # 2. Tabel Novels (Metadata Library)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS novels (
+                    slug TEXT PRIMARY KEY,
+                    title TEXT,
+                    author TEXT,
+                    source_path TEXT,
+                    source_type TEXT,
+                    source_lang TEXT,
+                    target_lang TEXT,
+                    output_dir TEXT,
+                    cover_path TEXT,
+                    total_raw_chapters INTEGER DEFAULT 0,
+                    total_raw_paragraphs INTEGER DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
             conn.commit()
 
+    # =========================================================================
+    # CHAPTER TRANSLATION METHODS
+    # =========================================================================
     def get_chapter(self, filename: str) -> Optional[Dict[str, Any]]:
         """Mengambil bab dari database SQLite berdasarkan novel_slug dan filename."""
         with sqlite3.connect(self.db_path) as conn:
@@ -73,8 +98,32 @@ class NovelCache:
             """, (self.novel_slug, filename, title, raw_title, paras_json, len(paragraphs)))
             conn.commit()
 
+    def get_all_chapters(self) -> List[Dict[str, Any]]:
+        """Mengambil seluruh bab yang tersimpan untuk novel_slug aktif."""
+        with sqlite3.connect(self.db_path) as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT filename, title, raw_title, paragraphs, paragraph_count FROM chapters WHERE novel_slug = ? ORDER BY filename",
+                (self.novel_slug,)
+            )
+            rows = cur.fetchall()
+            results = []
+            for r in rows:
+                try:
+                    paras = json.loads(r[3])
+                except Exception:
+                    paras = []
+                results.append({
+                    "filename": r[0],
+                    "title": r[1],
+                    "raw_title": r[2],
+                    "paragraphs": paras,
+                    "paragraph_count": r[4]
+                })
+            return results
+
     def get_stats(self) -> Tuple[int, int]:
-        """Mengembalikan total bab dan total paragraf novel ini yang tersimpan."""
+        """Mengembalikan total bab dan total paragraf novel aktif yang tersimpan."""
         with sqlite3.connect(self.db_path) as conn:
             cur = conn.cursor()
             cur.execute(
@@ -83,3 +132,107 @@ class NovelCache:
             )
             res = cur.fetchone()
             return res if res else (0, 0)
+
+    # =========================================================================
+    # NOVEL METADATA & LIBRARY MANAGEMENT METHODS
+    # =========================================================================
+    def save_novel_metadata(self, data: Dict[str, Any]):
+        """Mendaftarkan atau memperbarui metadata novel ke dalam database perpustakaan."""
+        slug = data.get("slug", self.novel_slug)
+        title = data.get("title", slug)
+        author = data.get("author", "Unknown")
+        source_path = data.get("source_path", "")
+        source_type = data.get("source_type", "")
+        source_lang = data.get("source_lang", "Korean")
+        target_lang = data.get("target_lang", "Indonesian")
+        output_dir = data.get("output_dir", "")
+        cover_path = data.get("cover_path", "")
+        total_raw_ch = data.get("total_raw_chapters", 0)
+        total_raw_p = data.get("total_raw_paragraphs", 0)
+
+        with sqlite3.connect(self.db_path) as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO novels (
+                    slug, title, author, source_path, source_type, source_lang,
+                    target_lang, output_dir, cover_path, total_raw_chapters, total_raw_paragraphs, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(slug) DO UPDATE SET
+                    title=excluded.title,
+                    author=excluded.author,
+                    source_path=excluded.source_path,
+                    source_type=excluded.source_type,
+                    source_lang=excluded.source_lang,
+                    target_lang=excluded.target_lang,
+                    output_dir=excluded.output_dir,
+                    cover_path=excluded.cover_path,
+                    total_raw_chapters=excluded.total_raw_chapters,
+                    total_raw_paragraphs=excluded.total_raw_paragraphs,
+                    updated_at=CURRENT_TIMESTAMP
+            """, (
+                slug, title, author, source_path, source_type, source_lang,
+                target_lang, output_dir, cover_path, total_raw_ch, total_raw_p
+            ))
+            conn.commit()
+
+    def get_novel_metadata(self, slug: str = "") -> Optional[Dict[str, Any]]:
+        """Mengambil data novel tertentu dari database."""
+        target_slug = slug if slug else self.novel_slug
+        with sqlite3.connect(self.db_path) as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT slug, title, author, source_path, source_type, source_lang,
+                       target_lang, output_dir, cover_path, total_raw_chapters, total_raw_paragraphs
+                FROM novels WHERE slug = ?
+            """, (target_slug,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {
+                "slug": row[0],
+                "title": row[1],
+                "author": row[2],
+                "source_path": row[3],
+                "source_type": row[4],
+                "source_lang": row[5],
+                "target_lang": row[6],
+                "output_dir": row[7],
+                "cover_path": row[8],
+                "total_raw_chapters": row[9],
+                "total_raw_paragraphs": row[10]
+            }
+
+    @classmethod
+    def list_all_novels(cls, db_path: str = DEFAULT_DB_PATH) -> List[Dict[str, Any]]:
+        """Mengambil daftar seluruh novel yang terdaftar dan statistik progresnya."""
+        if not os.path.exists(db_path):
+            return []
+        with sqlite3.connect(db_path) as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT n.slug, n.title, n.author, n.source_path, n.source_type,
+                       n.source_lang, n.target_lang, n.output_dir, n.total_raw_chapters,
+                       COUNT(c.filename) AS done_chapters,
+                       COALESCE(SUM(c.paragraph_count), 0) AS done_paragraphs
+                FROM novels n
+                LEFT JOIN chapters c ON n.slug = c.novel_slug
+                GROUP BY n.slug
+                ORDER BY n.updated_at DESC
+            """)
+            rows = cur.fetchall()
+            novels = []
+            for r in rows:
+                novels.append({
+                    "slug": r[0],
+                    "title": r[1],
+                    "author": r[2],
+                    "source_path": r[3],
+                    "source_type": r[4],
+                    "source_lang": r[5],
+                    "target_lang": r[6],
+                    "output_dir": r[7],
+                    "total_raw_chapters": r[8],
+                    "done_chapters": r[9],
+                    "done_paragraphs": r[10]
+                })
+            return novels
