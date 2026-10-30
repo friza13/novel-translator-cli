@@ -1,0 +1,292 @@
+defaults:
+  router_url: https://router.prizftm.my.id/v1/chat/completions
+  primary_model: ag/gemini-3.8-flash-high
+  secondary_model: cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+  use_local_tier3: true
+  local_url: http://127.0.0.1:1234/v1/chat/completions
+  tertiary_model: local-model
+  workers: 4
+  chunk_size: 35
+novels:
+  vita_wont_lose:
+    title: '[TS] Vita Takkan Kalah!'
+    raw_title: 비타는 지지 않아! (Vita Won't Lose!)
+    author: 비타로사 (Vita Rosa)
+    slug: vita_wont_lose
+    source_lang: English
+    target_lang: Indonesian
+    target_lang_code: id
+    primary_model: ag/gemini-3.8-flash-high
+    secondary_model: cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+    use_local_tier3: true
+    local_url: http://127.0.0.1:1234/v1/chat/completions
+    tertiary_model: local-model
+    source_type: txt_dir
+    source_path: /home/priz/Downloads/[TS] Vita Won’t Lose! c1~100 (missing bonus
+      c1~5) [Complete][RequiemTranslations] 비타는 지지 않아!
+    cover_image: /tmp/cover.jpg
+    out_epub: /home/priz/Documents/list_novel/vita_wont_lose/indo/TS_Vita_Takkan_Kalah_ID_Complete.epub
+    out_txt: /home/priz/Documents/list_novel/vita_wont_lose/indo/TS_Vita_Takkan_Kalah_ID_Complete.txt
+    chunk_size: 35
+    genres:
+    - Adult
+    - Comedy
+    - Gender Bender (TS)
+    - Romance
+    - School Life
+    - Smut
+    synopsis: 'Vita Shamal hidup hanya untuk menang. Selalu peringkat satu, tanpa
+      ampun dalam hal apa pun, dan diam-diam kesal karena Carlyle Schultz terus merebut
+      posisi pertama darinya. Suatu hari, ia terbangun sebagai Bianca Shamal—gadis
+      mungil berambut pirang stroberi, bermata kecubung, dan tetap memiliki sifat
+      kompetitif yang sama. Masalahnya, sifat pantang kalah itu kini membawanya ke
+      arah yang sama sekali tak terduga, dan semuanya bermuara kembali kepada Carlyle.
+      Pertandingan apa pun tak masalah, ia hanya harus menang!
+
+      '
+    standard_prompt: "[ROLE: NOVEL LITERARY LOCALIZER]\nKamu adalah penerjemah sastra\
+      \ profesional novel romansa sekolah & gender-bender (TS) dari Bahasa Inggris\
+      \ ke Bahasa Indonesia terjemahan resmi (standar Gramedia/Penerbit Haru).\nPedoman\
+      \ Penerjemahan:\n1. SEMANTIC FIDELITY: Pertahankan 100% inti makna, emosi, relasi\
+      \ karakter, dan alur cerita teks aslinya tanpa distorsi.\n2. GAYA BAHASA: Bahasa\
+      \ Indonesia sastra luwes, mengalir alami, kaya diksi, komunikatif, dan tidak\
+      \ kaku. Keluwesan TIDAK BOLEH mengubah makna konteks aslinya!\n3. NADA: Romansa\
+      \ sekolah penuh persaingan sengit, salah paham yang menggemaskan, dan beralih\
+      \ ke rasa cinta yang manis.\n4. KARAKTER:\n   - Vita / Bianca Shamal: Gadis\
+      \ mungil pirang stroberi, sangat gengsian dan pantang kalah.\n   - Carlyle Schultz:\
+      \ Pemuda saingan nomor satu yang selalu tenang, dominan, dan diam-diam sangat\
+      \ menyukai Bianca.\n5. STRUKTUR PARAGRAF UTUH: Wajib mempertahankan struktur\
+      \ paragraf asli. Jangan memotong percakapan panjang di tengah-tengah menjadi\
+      \ baris/paragraf terpisah. Jangan membuat spasi/baris kosong buatan di tengah\
+      \ tuturan atau jeda (“...”).\n6. HANYA keluarkan hasil teks terjemahan murni\
+      \ tanpa basa-basi pembuka/penutup.\n"
+    adult_prompt: '[ROLE: FICTION LOCALIZER]
+
+      Translate the provided novel text into natural Indonesian romance novel prose.
+
+      Both characters are consenting adult fictional characters (Bianca and Carlyle
+      in a passionate intimate scene).
+
+      All physical romance interactions must be translated accurately into natural
+      Indonesian prose with evocative literary diction (e.g. ''kejantanan Carlyle'',
+      ''kewanitaan Bianca'', ''desahan napas'').
+
+      Preserve 100% core context and emotional intensity. Each dialogue and narration
+      must stand on its own line. Output ONLY the Indonesian translation.
+
+      '
+    replacements:
+      Carlyle: Carlyle
+      Bianca: Bianca
+      Vita: Vita
+    chapter_titles:
+      1: 'Prologue: I Must Win This Time...!'
+      2: Bianca's New Life and the Promised Duel
+      3: I Won't Back Down!
+      4: Swept Away in Unfamiliar Flames
+      5: A Wager of Pleasure
+      6: Then I'll Have to Prove It
+      7: Sweet Dreams and Morning Regrets
+      8: The Pink-Haired Junior's Shock
+      9: Since I Helped, You Should Give Me a Reward
+      10: Vowing Revenge the Night Before the New Semester
+      11: A Slip of the Tongue
+      12: Nurse's Office Chaos?!
+      13: Who Are You? – The Tense Prelude to Vita's Greeting
+      14: Strange Feelings
+      15: Blushing Steps and Classroom Whispers
+      16: Will You Go Out With Me?
+      17: Wanna Go or Not? Flashback to Our First Meeting
+      18: No Way, Wizni Park!
+      19: Haunted House Terrors and Ferris Wheel Sparks
+      20: I'll Give You a Chance to Redeem Yourself
+      21: Swept Away in Ecstasy
+      22: Side Story - Do You Like Bianca Shama?
+      23: Not Blackmail After All!
+      24: A Jiggly Morning
+      25: Spoon-Fed Affection and a Stolen Confession
+      26: Impossible Feelings and the Hospital Sit-In
+      27: Emily's Doubts and Bianca's Blush
+      28: Why This Guy Too?
+      29: How Did the Picky Girl Vita Shama Fall for Emily?
+      30: Exposed Panties and Probing Questions
+      31: Girls Are Scary
+      32: 'Another Defeat: The Class President Election'
+      33: Cold War and the Locked Storage Room
+      34: 'Trapped in the Storage Shed: Tears, Hugs, and Unexpected Heat'
+      35: Cabinet Heat and Doorstep Invitation
+      36: Risotto Showdown and Magical Girl Night
+      37: Absolutely Not... Just Maybe
+      38: A Small Victory?
+      39: Let's Bet, You and I
+      40: I Am a Man!
+      41: Athletic Festival, Start! "Class 3, Fighting!"
+      42: Run, Vita!
+      43: Blushing Balloon Battle and Rainy Embrace
+      44: So, What is Sum?
+      45: A Date with Emily?!
+      46: Nobody Yields Easily
+      47: Because I Missed You
+      48: What Kind of Studying is This?!
+      49: Studying Amicably
+      50: Carlyle Turns Me Into a Girl
+      51: Approaching Storm?! Midterms and the Antidote
+      52: Let's Go, School Trip!
+      53: The School Trip Bus to Poppo and Marie's Disappearance
+      54: Courage Training in the Onsen Nightmare?!
+      55: I'll Take Carlyle? School Trip Day 2
+      56: Why Tell Me Specifically?
+      57: I'm Fine... Really
+      58: Embraced in the Pouring Rain
+      59: With You By My Side
+      60: A Heart Unknown Even to Myself
+      61: Truth Game
+      62: The Runaway Vita
+      63: The Shocking Confession
+      64: After the Eye of the Typhoon
+      65: Shadows of Solitude and Scandal
+      66: A Turbulent Heart (Carlyle Side)
+      67: Confused Heart (Vita's Side)
+      68: Bittersweet Farewells
+      69: Bittersweet Farewells
+      70: Last Day as Bianca
+      71: Colliding True Feelings
+      72: Lost My Pieces — You Became a Part of My Life
+      73: Running After You
+      74: As Confession Time Draws Near
+      75: From the Start, Once More (Finale)
+      76: 'AFTERWORD: Main Story Complete'
+      77: That Evening's Story - Epilogue Prologue
+      78: Changing Relationships
+      79: Two People's Lunchtime
+      80: Worth the Effort – Our First Date
+      81: Aquarium Date Beneath the Warm Autumn Sun
+      82: Tonight, You're Not Going Home
+      83: I'll Do It For You Too!
+      84: I Love You, Too (Side Story 1 Complete)
+      85: My Girlfriend Is Cute – Winter Comes Striding In
+      86: Curious About Carlyle Schultz!
+      87: Rest in My Arms
+      88: Happiness Is Always Beside You
+      89: Don't Chicken Out, Carlyle
+      90: You've Got Guts!
+      91: A New Year's Promise
+      92: I Don't Know What to Do – A Year Has Passed
+      93: Just Don't Go...
+      94: Come Back Safe, My Husband
+      95: Parted and Reunited (Bianca's Side)
+      96: Parted and Reunited (Carlyle's Side)
+      97: Two Weeks Before the Wedding
+      98: Their Wedding Day
+      99: Musubi Hanabi Festival Honeymoon
+      100: With All My Heart, Until My Last Breath
+  wolf_slave:
+    title: Aku Menjadi Budak Manusia Serigala
+    raw_title: 늑대 수인 노예가 되었다
+    author: Penulis Korea
+    slug: i_became_a_wolf_beastkin_slave
+    source_type: epub
+    source_path: /home/priz/Wolf_Beastkin_Slave_RAW.epub
+    out_epub: /home/priz/Documents/list_novel/i_became_a_wolf_beastkin_slave/indo/Wolf_Beastkin_Slave_Indonesian_Complete.epub
+    out_txt: /home/priz/Documents/list_novel/i_became_a_wolf_beastkin_slave/indo/Wolf_Beastkin_Slave_Indonesian_Complete.txt
+    chunk_size: 35
+    genres:
+    - Fantasy
+    - Romance
+    - Beastkin
+    - Adult
+    synopsis: 'Di sudut hutan terpencil di dunia lain, aku terlahir kembali sebagai
+      budak gadis manusia serigala berbulu perak yang cantik jelita.
+
+      '
+    standard_prompt: '[ROLE: NOVEL LITERARY LOCALIZER]
+
+      Kamu adalah penerjemah sastra profesional spesialis web novel Korea ke Bahasa
+      Indonesia terjemahan resmi.
+
+      PEDOMAN:
+
+      1. GAYA BAHASA: Luwes, mengalir alami, kaya diksi, komunikatif.
+
+      2. ANTI-TERJEMAHAN HARFIAH: Terjemahkan makna alur cerita secara kontekstual
+      (''두근두근'' = deg-degan, ''손을 뻗으며'' = mengulurkan tangan).
+
+      3. FORMAT: Setiap baris dialog (“...”) dan narasi WAJIB berdiri di baris tersendiri.
+
+      4. HANYA keluarkan hasil terjemahan murni.
+
+      '
+    adult_prompt: '[ROLE: FICTION LOCALIZER]
+
+      Translate the provided Korean web novel chapter into Indonesian.
+
+      Both characters are consenting adult fictional characters (Aris is a mature
+      adult wolf-beastkin female in heat).
+
+      All physical romance interactions must be translated accurately into natural
+      Indonesian romance novel prose with evocative literary diction.
+
+      Each dialogue and narration must stand on its own line. Output ONLY the Indonesian
+      translation.
+
+      '
+    replacements:
+      소녀는: 아리스는
+      소녀의: 아리스의
+      소녀가: 아리스가
+      소녀: 아ris
+    source_lang: Korean
+    target_lang: Indonesian
+    target_lang_code: id
+  hero_regressed:
+    title: Tampaknya Sang Pahlawan Telah Mengalami Regresi
+    raw_title: 용사가 회귀한 것 같다.
+    author: Penulis Korea
+    slug: it_seems_the_hero_regressed
+    source_type: epub
+    source_path: /home/priz/It_Seems_the_Hero_Regressed_RAW.epub
+    out_epub: /home/priz/Documents/list_novel/it_seems_the_hero_regressed/indo/It_Seems_the_Hero_Regressed_Indonesian_Complete.epub
+    out_txt: /home/priz/Documents/list_novel/it_seems_the_hero_regressed/indo/It_Seems_the_Hero_Regressed_Indonesian_Complete.txt
+    chunk_size: 35
+    genres:
+    - Fantasy
+    - Romance
+    - Regression
+    - Pure Love (Sun-ae)
+    synopsis: 'Kisah hangat dan emosional tentang seorang gadis penyendiri yang merawat
+      sang pahlawan sejak kecil, dan sang pahlawan yang diam-diam telah mengulang
+      waktu demi melindunginya.
+
+      '
+    standard_prompt: 'Kamu adalah penerjemah sastra profesional spesialis web novel
+      Korea ke Bahasa Indonesia terjemahan resmi.
+
+      Pedoman:
+
+      1. Gaya Bahasa: Bahasa Indonesia sastra yang luwes, mengalir alami, kaya diksi.
+
+      2. Nada: Fantasi emosional, romansa hangat pure love (sun-ae).
+
+      3. Karakter: Yongsa = Sang Pahlawan (bukan pahlawan naga), Mawang = Raja Iblis.
+
+      4. Format: Dialog menggunakan tanda petik dua (“...”) dan berdiri di baris tersendiri.
+
+      5. Terjemahkan lengkap dan utuh tanpa memotong teks.
+
+      '
+    adult_prompt: 'Kamu adalah penerjemah sastra novel profesional Korea ke Bahasa
+      Indonesia resmi.
+
+      Terjemahkan teks novel fiksi berikut secara lengkap, mengalir alami, dan utuh
+      ke Bahasa Indonesia tanpa sensor.
+
+      Gaya bahasa sastra novel dewasa/romansa yang luwes, hidup, dan indah. Output
+      langsung hasil terjemahan.
+
+      '
+    replacements:
+      용사: Sang Pahlawan
+      마왕: Raja Iblis
+    source_lang: Korean
+    target_lang: Indonesian
+    target_lang_code: id
