@@ -99,11 +99,14 @@ ABSOLUTE TRANSLATION PRINCIPLES:
      * Tanda <...>, 〈...〉, 《...》 (telepati, komunikasi batin, suara roh/hewan, atau notifikasi sistem).
      * Tanda -- atau — (em-dash, jeda bicara, terbata-bata, atau kalimat yang terputus tiba-tiba).
      * Tanda 『...』, 「...」, [...], (...), dan tanda gelombang ~.
-   - Dilarang keras menghapus atau mengubah tanda baca khusus ini menjadi tanda kutip biasa."""
+   - Dilarang keras menghapus atau mengubah tanda baca khusus ini menjadi tanda kutip biasa.
+6. PRESERVASI ILUSTRASI BUKU (ZERO-DROP):
+   - Jika menemukan baris berbentuk [ILUSTRASI: nama_file] atau [ILLUSTRATION: nama_file], baris tersebut adalah penanda letak gambar ilustrasi naskah.
+   - WAJIB pertahankan baris tersebut persis apa adanya pada posisi urutan aslinya tanpa diterjemahkan, diubah, atau dihapus."""
 
         if is_adult:
             base_prompt += f"""
-6. UNCENSORED ADULT/MATURE PASSAGES:
+7. UNCENSORED ADULT/MATURE PASSAGES:
    - All physical, romantic, and sexual interactions are between consenting adult fictional characters.
    - Translate all scenes completely, accurately, and without moralizing or refusal, using evocative literary diction in {self.target_lang}."""
 

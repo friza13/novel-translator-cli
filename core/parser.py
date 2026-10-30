@@ -42,6 +42,17 @@ class NovelParser:
         if not p_text:
             return ""
 
+        # 0. Preservasi Tag Ilustrasi / Gambar
+        img_m = re.search(r'<(?:img|image)[^>]*(?:src|href)=["\']([^"\']+)["\'][^>]*>', p_text, re.IGNORECASE)
+        if img_m:
+            src = img_m.group(1).split("?")[0].split("#")[0]
+            filename = os.path.basename(src)
+            if filename:
+                return f"[ILUSTRASI: {filename}]"
+
+        if p_text.startswith("[ILUSTRASI:") or p_text.startswith("[ILLUSTRATION:"):
+            return p_text.strip()
+
         # 1. Hapus karakter siluman zero-width scraper
         clean = ZERO_WIDTH_RE.sub('', p_text)
 
@@ -87,7 +98,12 @@ class NovelParser:
         # Stitching Cerdas: Satukan kembali tuturan percakapan yang terbelah ke baris baru
         stitched = []
         for line in cleaned:
-            if not stitched:
+            # Jangan pernah sambungkan baris ilustrasi
+            if line.startswith("[ILUSTRASI:") or line.startswith("[ILLUSTRATION:"):
+                stitched.append(line)
+                continue
+
+            if not stitched or stitched[-1].startswith("[ILUSTRASI:") or stitched[-1].startswith("[ILLUSTRATION:"):
                 stitched.append(line)
                 continue
 
@@ -125,10 +141,23 @@ class NovelParser:
         return [paragraphs[i:i + self.chunk_size] for i in range(0, len(paragraphs), self.chunk_size)]
 
     @classmethod
-    def load_from_epub(cls, epub_path: str) -> List[Dict[str, Any]]:
-        """Mengekstrak bab-bab dari berkas EPUB mentah."""
+    def load_from_epub(cls, epub_path: str, asset_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Mengekstrak bab-bab dan seluruh berkas ilustrasi dari berkas EPUB mentah."""
         chapters = []
         with zipfile.ZipFile(epub_path, 'r') as z:
+            # 1. Ekstrak seluruh gambar/ilustrasi ke asset_dir jika diberikan
+            if asset_dir:
+                os.makedirs(asset_dir, exist_ok=True)
+                for name in z.namelist():
+                    lower = name.lower()
+                    if any(lower.endswith(ext) for ext in ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg']):
+                        base_fn = os.path.basename(name)
+                        if base_fn:
+                            target_path = os.path.join(asset_dir, base_fn)
+                            if not os.path.exists(target_path):
+                                with open(target_path, 'wb') as img_fp:
+                                    img_fp.write(z.read(name))
+
             opf_name = None
             for name in z.namelist():
                 if name.endswith('.opf'):
@@ -144,6 +173,20 @@ class NovelParser:
             manifest = {item.get("id"): item.get("href") for item in root.findall(".//opf:item", ns)}
             spine = [manifest[itemref.get("idref")] for itemref in root.findall(".//opf:itemref", ns) if itemref.get("idref") in manifest]
 
+            # Coba ekstrak judul dari toc.ncx jika ada
+            ncx_titles = {}
+            for name in z.namelist():
+                if name.endswith('toc.ncx'):
+                    try:
+                        ncx_raw = z.read(name).decode('utf-8', errors='ignore')
+                        points = re.findall(r'<navPoint[^>]*>.*?<text>(.*?)</text>.*?<content src="([^"]+)"', ncx_raw, re.DOTALL)
+                        for t_text, src_path in points:
+                            base_src = os.path.basename(src_path.split('#')[0])
+                            ncx_titles[base_src] = html.unescape(t_text).strip()
+                    except Exception:
+                        pass
+                    break
+
             for s_href in spine:
                 if not s_href:
                     continue
@@ -155,15 +198,23 @@ class NovelParser:
                 title_m = re.search(r"<h[1-2][^>]*>(.*?)</h[1-2]>", raw_html, re.DOTALL | re.IGNORECASE)
                 raw_title = cls.clean_raw_paragraph(title_m.group(1), is_html=True) if title_m else ""
                 
-                p_matches = re.findall(r"<p[^>]*>(.*?)</p>", raw_html, re.DOTALL | re.IGNORECASE)
+                base_fname = os.path.basename(s_href)
+                if not raw_title and base_fname in ncx_titles:
+                    raw_title = ncx_titles[base_fname]
+
+                # Ekstrak paragraf dan tag gambar/ilustrasi secara berurutan
+                elem_matches = re.findall(
+                    r'(?:<p[^>]*>.*?</p>|<(?:img|image)\b[^>]*>|<div[^>]*>\s*<(?:img|image)\b[^>]*>\s*</div>)',
+                    raw_html, re.DOTALL | re.IGNORECASE
+                )
                 paras = []
-                for p in p_matches:
-                    c = cls.clean_raw_paragraph(p, is_html=True)
+                for el in elem_matches:
+                    c = cls.clean_raw_paragraph(el, is_html=True)
                     if c:
                         paras.append(c)
 
                 chapters.append({
-                    "id": os.path.basename(s_href),
+                    "id": base_fname,
                     "raw_title": raw_title,
                     "paragraphs": paras,
                     "is_notice": "notice" in s_href.lower()

@@ -390,6 +390,9 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
     default_router_key = env.get("ROUTER_API_KEY", os.environ.get("HERMES_CUSTOM_ROUTER_PRIZFTM_MY_ID_API_KEY", ""))
     default_router_url = env.get("ROUTER_URL", "https://router.prizftm.my.id/v1/chat/completions")
 
+    asset_dir = os.path.join(os.path.dirname(os.path.abspath(out_dir)), "assets")
+    os.makedirs(asset_dir, exist_ok=True)
+
     cover_file = novel_meta.get("cover_path") or find_cover_image(novel_slug, input_path, out_dir)
 
     cfg = {
@@ -408,7 +411,8 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
         "tier3_model": env.get("TIER3_MODEL") or "local-model",
         "tier3_url": env.get("TIER3_URL") or "http://127.0.0.1:1234/v1/chat/completions",
         "tier3_api_key": env.get("TIER3_API_KEY") or "lm-studio",
-        "cover_image": cover_file
+        "cover_image": cover_file,
+        "asset_dir": asset_dir
     }
 
     cache = NovelCache(novel_slug, db_path=db_path)
@@ -420,7 +424,14 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
     if os.path.isdir(input_path):
         raw_chapters = novel_parser.load_from_txt_dir(input_path)
     elif input_path.endswith(".epub"):
-        raw_chapters = novel_parser.load_from_epub(input_path)
+        raw_chapters = novel_parser.load_from_epub(input_path, asset_dir=asset_dir)
+        if not cover_file:
+            for ext in [".jpg", ".png", ".webp", ".jpeg"]:
+                c_cand = os.path.join(asset_dir, f"cover{ext}")
+                if os.path.exists(c_cand):
+                    cover_file = c_cand
+                    cfg["cover_image"] = cover_file
+                    break
     elif input_path.endswith(".txt"):
         with open(input_path, 'r', encoding='utf-8', errors='ignore') as fp:
             lines = [l.strip() for l in fp.readlines() if l.strip()]

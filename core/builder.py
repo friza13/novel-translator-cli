@@ -9,6 +9,7 @@ Modul Penyusun E-Book Multibahasa (EPUB 3 & TXT):
 """
 
 import os
+import re
 import html
 import shutil
 import zipfile
@@ -86,6 +87,18 @@ p {
     max-height: 100vh;
     height: auto;
 }
+.illustration-container {
+    text-align: center;
+    margin: 2em auto;
+    page-break-inside: avoid;
+}
+.illustration-container img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+    display: inline-block;
+}
 """
 
 CONTAINER_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -139,6 +152,7 @@ class EbookBuilder:
         self.synopsis = metadata.get("synopsis", "")
         self.genres = metadata.get("genres", ["Web Novel"])
         self.cover_path = metadata.get("cover_image", "")
+        self.asset_dir = metadata.get("asset_dir", "")
 
         # Dapatkan label bahasa yang sesuai
         self.lbl = LANG_LABELS.get(self.language_code, LANG_LABELS["en"])
@@ -157,10 +171,24 @@ class EbookBuilder:
                 f.write(f"{self.lbl['synopsis']}:\n{self.synopsis}\n\n" + "=" * 60 + "\n\n")
 
             for idx, ch in enumerate(chapters, 1):
-                title = ch.get("title") or ch.get("raw_title") or f"{self.lbl['chapter']} {idx}"
-                f.write(f"\n### {self.lbl['chapter']} {idx}: {title} ###\n\n")
+                raw_t = ch.get("title") or ch.get("raw_title") or ""
+                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+\d+\s*[:\-–—]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
+                if m_pref:
+                    sub = m_pref.group(1).strip()
+                    heading = f"{self.lbl['chapter']} {idx}: {sub}" if sub else f"{self.lbl['chapter']} {idx}"
+                elif raw_t:
+                    heading = f"{self.lbl['chapter']} {idx}: {raw_t}"
+                else:
+                    heading = f"{self.lbl['chapter']} {idx}"
+
+                f.write(f"\n### {heading} ###\n\n")
                 for p in ch.get("paragraphs", []):
-                    f.write(p + "\n\n")
+                    img_match = re.match(r'^\[(?:ILUSTRASI|ILLUSTRATION):\s*([^\]]+)\]$', p.strip(), re.IGNORECASE)
+                    if img_match:
+                        img_fn = os.path.basename(img_match.group(1).strip())
+                        f.write(f"\n[Ilustrasi: {img_fn}]\n\n")
+                    else:
+                        f.write(p + "\n\n")
 
     def build_epub(self, chapters: List[Dict[str, Any]], out_path: str):
         """Menyusun seluruh bab ke dalam satu berkas EPUB 3 standar publikasi."""
@@ -228,20 +256,65 @@ class EbookBuilder:
                 manifest.insert(2, '<item id="cover-page" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>')
                 spine.insert(0, '<itemref idref="cover-page"/>')
 
+            # 6b. Embed Ilustrasi / Gambar dari asset_dir
+            if self.asset_dir and os.path.exists(self.asset_dir):
+                for img_fn in sorted(os.listdir(self.asset_dir)):
+                    lower = img_fn.lower()
+                    if lower.endswith(('.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg')):
+                        img_path = os.path.join(self.asset_dir, img_fn)
+                        if os.path.isfile(img_path):
+                            mime = "image/jpeg"
+                            if lower.endswith('.png'): mime = "image/png"
+                            elif lower.endswith('.webp'): mime = "image/webp"
+                            elif lower.endswith('.gif'): mime = "image/gif"
+                            elif lower.endswith('.svg'): mime = "image/svg+xml"
+
+                            with open(img_path, 'rb') as f:
+                                zf.writestr(f"OEBPS/Images/{img_fn}", f.read(), compress_type=zipfile.ZIP_DEFLATED)
+
+                            safe_id = "img_" + re.sub(r'[^a-zA-Z0-9_-]', '_', img_fn)
+                            manifest.append(f'<item id="{safe_id}" href="Images/{img_fn}" media-type="{mime}"/>')
+
             for idx, ch in enumerate(chapters, 1):
                 c_id = f"ch_{idx:04d}"
                 c_file = f"Text/ch_{idx:04d}.xhtml"
-                ch_title = ch.get("title") or ch.get("raw_title") or f"{self.lbl['chapter']} {idx}"
-                esc_title = html.escape(ch_title)
+                raw_t = ch.get("title") or ch.get("raw_title") or ""
+                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+\d+\s*[:\-–—]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
+                if m_pref:
+                    sub = m_pref.group(1).strip()
+                    heading = f"{self.lbl['chapter']} {idx}: {sub}" if sub else f"{self.lbl['chapter']} {idx}"
+                    esc_subtitle = html.escape(sub) if sub else ""
+                elif raw_t:
+                    heading = f"{self.lbl['chapter']} {idx}: {raw_t}"
+                    esc_subtitle = html.escape(raw_t)
+                else:
+                    heading = f"{self.lbl['chapter']} {idx}"
+                    esc_subtitle = ""
 
-                body_p = "\n".join(f"<p>{html.escape(p)}</p>" for p in ch.get("paragraphs", []))
+                esc_heading = html.escape(heading)
+
+                # Render paragraf dan ilustrasi
+                rendered_paras = []
+                for p in ch.get("paragraphs", []):
+                    img_match = re.match(r'^\[(?:ILUSTRASI|ILLUSTRATION):\s*([^\]]+)\]$', p.strip(), re.IGNORECASE)
+                    if img_match:
+                        img_fn = os.path.basename(img_match.group(1).strip())
+                        rendered_paras.append(
+                            f'<div class="illustration-container"><img src="../Images/{img_fn}" alt="Ilustrasi" /></div>'
+                        )
+                    else:
+                        rendered_paras.append(f"<p>{html.escape(p)}</p>")
+
+                body_p = "\n".join(rendered_paras)
+                subtitle_html = f'<h2 class="chapter-subtitle">{esc_subtitle}</h2>' if esc_subtitle else ""
+
                 ch_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
-<head><title>{self.lbl['chapter']} {idx}: {esc_title}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
+<head><title>{esc_heading}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
 <body>
     <h1 class="chapter-title">{self.lbl['chapter']} {idx}</h1>
-    <h2 class="chapter-subtitle">{esc_title}</h2>
+    {subtitle_html}
     <div class="chapter-content">
 {body_p}
     </div>
@@ -250,10 +323,11 @@ class EbookBuilder:
                 zf.writestr(f"OEBPS/{c_file}", ch_xhtml, compress_type=zipfile.ZIP_DEFLATED)
                 manifest.append(f'<item id="{c_id}" href="{c_file}" media-type="application/xhtml+xml"/>')
                 spine.append(f'<itemref idref="{c_id}"/>')
-                nav_li.append(f'<li><a href="{c_file}">{self.lbl["chapter"]} {idx}: {esc_title}</a></li>')
-                ncx_points.append(f'<navPoint id="np_{c_id}" playOrder="{idx+1}"><navLabel><text>{self.lbl["chapter"]} {idx}: {esc_title}</text></navLabel><content src="{c_file}"/></navPoint>')
+                nav_li.append(f'<li><a href="{c_file}">{esc_heading}</a></li>')
+                ncx_points.append(f'<navPoint id="np_{c_id}" playOrder="{idx+1}"><navLabel><text>{esc_heading}</text></navLabel><content src="{c_file}"/></navPoint>')
 
             # 7. nav.xhtml
+            nav_items_html = "\n".join(f"                {li}" for li in nav_li)
             nav_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{lang}">
@@ -263,7 +337,7 @@ class EbookBuilder:
         <h1>{self.lbl['toc']}</h1>
         <ol>
             <li><a href="titlepage.xhtml">{self.lbl['title_page']}</a></li>
-            {"".join(nav_li)}
+{nav_items_html}
         </ol>
     </nav>
 </body>
@@ -271,11 +345,14 @@ class EbookBuilder:
             zf.writestr("OEBPS/Text/nav.xhtml", nav_xhtml, compress_type=zipfile.ZIP_DEFLATED)
 
             # 8. toc.ncx
+            ncx_items_xml = "\n        ".join(ncx_points)
             toc_ncx = f"""<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
     <head><meta name="dtb:uid" content="{uid}"/><meta name="dtb:depth" content="1"/><meta name="dtb:totalPageCount" content="0"/><meta name="dtb:maxPageNumber" content="0"/></head>
     <docTitle><text>{html.escape(self.title)}</text></docTitle>
-    <navMap>{"".join(ncx_points)}</navMap>
+    <navMap>
+        {ncx_items_xml}
+    </navMap>
 </ncx>"""
             zf.writestr("OEBPS/toc.ncx", toc_ncx, compress_type=zipfile.ZIP_DEFLATED)
 
