@@ -64,6 +64,27 @@ def derive_slug(input_path: str, title: str = "") -> str:
     slug = re.sub(r'[^a-zA-Z0-9]+', '_', base).strip('_').lower()
     return slug if slug else "novel"
 
+def find_cover_image(novel_slug: str, input_path: str = "", out_dir: str = "", explicit: str = "") -> str:
+    """Mencari berkas gambar sampul secara cerdas dari berbagai direktori."""
+    if explicit and os.path.exists(explicit):
+        return os.path.abspath(explicit)
+
+    candidates = [
+        f"/home/priz/Documents/list_novel/{novel_slug}/cover.jpg",
+        f"/home/priz/Documents/list_novel/{novel_slug}/cover.png",
+        f"/home/priz/Documents/list_novel/{novel_slug}/cover.webp",
+        os.path.join(out_dir, "..", "cover.jpg") if out_dir else "",
+        os.path.join(out_dir, "..", "cover.png") if out_dir else "",
+        os.path.join(out_dir, "cover.jpg") if out_dir else "",
+        os.path.join(input_path, "cover.jpg") if input_path and os.path.isdir(input_path) else "",
+        os.path.join(input_path, "cover.png") if input_path and os.path.isdir(input_path) else "",
+        "/tmp/cover.jpg"
+    ]
+    for c in candidates:
+        if c and os.path.exists(c):
+            return os.path.abspath(c)
+    return ""
+
 def parse_chapter_selection(selection_str: str, max_count: int) -> Set[int]:
     """Mengurai seleksi bab seperti '1,3,5-8,20' menjadi set indeks bab (1-indexed)."""
     selected = set()
@@ -369,6 +390,8 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
     default_router_key = env.get("ROUTER_API_KEY", os.environ.get("HERMES_CUSTOM_ROUTER_PRIZFTM_MY_ID_API_KEY", ""))
     default_router_url = env.get("ROUTER_URL", "https://router.prizftm.my.id/v1/chat/completions")
 
+    cover_file = novel_meta.get("cover_path") or find_cover_image(novel_slug, input_path, out_dir)
+
     cfg = {
         "slug": novel_slug,
         "title": novel_title,
@@ -385,7 +408,7 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
         "tier3_model": env.get("TIER3_MODEL") or "local-model",
         "tier3_url": env.get("TIER3_URL") or "http://127.0.0.1:1234/v1/chat/completions",
         "tier3_api_key": env.get("TIER3_API_KEY") or "lm-studio",
-        "cover_image": novel_meta.get("cover_path", "")
+        "cover_image": cover_file
     }
 
     cache = NovelCache(novel_slug, db_path=db_path)
@@ -722,6 +745,7 @@ def main():
     workers = args.workers if args.workers is not None else int(env.get("DEFAULT_WORKERS", 4))
 
     source_type = "txt_dir" if os.path.isdir(input_path) else ("epub" if input_path.endswith(".epub") else "txt")
+    cover_file = args.cover or novel_meta.get("cover_path") or find_cover_image(novel_slug, input_path, out_dir)
 
     # Mode Add Novel Langsung via CLI Flag
     if args.add_novel:
@@ -736,7 +760,7 @@ def main():
             "source_lang": src_lang,
             "target_lang": tgt_lang,
             "output_dir": out_dir,
-            "cover_path": args.cover or "",
+            "cover_path": cover_file,
             "total_raw_chapters": len(raw_ch),
             "total_raw_paragraphs": sum(len(c.get("paragraphs", [])) for c in raw_ch)
         }
@@ -755,7 +779,7 @@ def main():
             "source_lang": src_lang,
             "target_lang": tgt_lang,
             "output_dir": out_dir,
-            "cover_path": args.cover or ""
+            "cover_path": cover_file
         }
         interactive_novel_menu(novel_info, env, db_path)
         return
@@ -770,7 +794,7 @@ def main():
         "source_lang": src_lang,
         "target_lang": tgt_lang,
         "output_dir": out_dir,
-        "cover_path": args.cover or ""
+        "cover_path": cover_file
     }
     raw_chapters, cache, engine, novel_parser, builder, out_dir = load_novel_objects(novel_info, env, db_path)
 
