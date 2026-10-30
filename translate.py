@@ -386,6 +386,7 @@ def main():
     builder = EbookBuilder(cfg)
 
     # Muat naskah sumber
+    log(f"Memindai naskah sumber: {input_path}")
     if os.path.isdir(input_path):
         raw_chapters = novel_parser.load_from_txt_dir(input_path)
     elif input_path.endswith(".epub"):
@@ -397,6 +398,9 @@ def main():
         raw_chapters = [{"id": os.path.basename(input_path), "raw_title": novel_title, "paragraphs": [p for p in clean_p if p], "is_notice": False}]
     else:
         raise ValueError(f"Format input tidak didukung: {input_path}")
+
+    total_raw_p = sum(len(ch.get("paragraphs", [])) for ch in raw_chapters)
+    log(f"Pemindaian selesai: Terdeteksi {len(raw_chapters)} bab ({total_raw_p:,} paragraf naskah asli).")
 
     # Mode Status
     if args.status:
