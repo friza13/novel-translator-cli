@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
 """
 core/engine.py
-Modul Klien LLM untuk Translasi Novel Multibahasa (Language-Agnostic):
-- Mendukung translasi dari bahasa apa pun (Korea, Jepang, China, English) ke bahasa apa pun (Indo, Eng, Prancis, dll.).
-- Strict Semantic Fidelity: Mempertahankan 100% makna inti, intensitas emosi, dan konteks asli tanpa distorsi sinonim sembrono.
-- Router: 9router API (Primary: ag/gemini-3.8-flash-high, Fallback: Cloudflare Llama 3.3 70B Fast).
-- Fitur: Streaming, Anti-Refusal, Dual-Mode Prompting, Recursive Sub-chunking.
+Modul Klien LLM Multibahasa dengan 3-Tier Fallback & Circuit Breaker:
+- Tier 1: Primary Model (misal: ag/gemini-3.8-flash-high)
+- Tier 2: Secondary Model (misal: cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast)
+- Tier 3: Tertiary Model (misal: llmgateway:deepseek-v4.1-flash / deepseek-chat)
+- Circuit Breaker: Jika Tier 3 juga gagal (limit, refusal, atau error), pipeline langsung STOP,
+  mendiagnosis penyebab kegagalan di tiap tier, dan merakit sisa bab yang sudah selesai.
 """
 
 import os
 import re
 import json
 import time
+import socket
 import urllib.request
 import urllib.error
 from typing import List, Tuple, Optional, Dict, Any
@@ -23,13 +25,25 @@ REFUSAL_TERMS = [
     "cannot fulfill", "safety constraints", "sorry, but i can"
 ]
 
+class AllModelsFailedException(Exception):
+    """Exception yang dilempar saat seluruh 3 model (Tier 1, 2, 3) gagal menerjemahkan teks."""
+    def __init__(self, chapter_id: str, chunk_idx: int, reasons: Dict[str, str]):
+        self.chapter_id = chapter_id
+        self.chunk_idx = chunk_idx
+        self.reasons = reasons
+        msg = f"Seluruh 3 tier model gagal pada bab {chapter_id} (potongan {chunk_idx}): {reasons}"
+        super().__init__(msg)
+
 class TranslationEngine:
     def __init__(self, config: Dict[str, Any]):
         self.config = config
         self.router_url = config.get("router_url", "https://router.prizftm.my.id/v1/chat/completions")
         self.api_key = os.environ.get("HERMES_CUSTOM_ROUTER_PRIZFTM_MY_ID_API_KEY", "")
+
+        # 3-Tier Model Hierarchy
         self.primary_model = config.get("primary_model", "ag/gemini-3.8-flash-high")
-        self.fallback_model = config.get("fallback_model", "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+        self.secondary_model = config.get("secondary_model", "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+        self.tertiary_model = config.get("tertiary_model", "llmgateway:deepseek-v4.1-flash")
 
         # Bahasa Sumber & Target (Dinamis / Multibahasa)
         self.source_lang = config.get("source_lang", "Korean")
@@ -52,14 +66,13 @@ You are an elite literary translator translating published literature from {self
 ABSOLUTE TRANSLATION PRINCIPLES:
 1. SEMANTIC FIDELITY & CONTEXT INVARIANCE (PRIORITAS UTAMA):
    - Wajib mempertahankan 100% inti makna, intensitas emosi, alur logika, dan relasi antar karakter persis seperti teks sumber ({self.source_lang}).
-   - Dilarang keras mengganti kata dengan sinonim yang mereduksi, membelokkan, atau mendistorsi makna asli (meskipun kata tersebut terdengar bagus secara terpisah).
+   - Dilarang keras mengganti kata dengan sinonim yang mereduksi, membelokkan, atau mendistorsi makna asli.
    - Nada bicara (kasar, lembut, sarkas, formal, intim, atau manja) harus sepenuhnya mencerminkan maksud asli penulis.
 2. NATURAL & LITERARY FLUENCY:
    - Terjemahan dalam {self.target_lang} harus mengalir luwes, indah, dan komunikatif, BUKAN terjemahan kamus kaku kata per kata.
    - PENTING: Keluwesan gaya bahasa TIDAK BOLEH mengorbankan ketepatan makna inti konteks aslinya!
 3. INTEGRITAS TEKS LENGKAP:
    - Dilarang memotong, meringkas, menghilangkan baris, atau mengarang (halusinasi) adegan baru.
-   - Terjemahkan setiap kalimat secara utuh.
 4. FORMAT PARAGRAF:
    - Setiap baris dialog dan setiap kalimat narasi WAJIB berdiri di baris tersendiri. Dilarang menggabungkan dialog dengan narasi."""
 
@@ -80,7 +93,6 @@ ABSOLUTE TRANSLATION PRINCIPLES:
     def has_foreign_leak(self, text: str) -> bool:
         """Memeriksa kebocoran alfabet asing jika targetnya bukan bahasa tersebut."""
         tgt = self.target_lang.lower()
-        # Jika target bahasa latin (Indo, English, Prancis, dll.), dilarang ada Hanzi/Hangul
         if tgt in ["indonesian", "english", "french", "german", "spanish", "id", "en"]:
             if re.search(r'[\u4e00-\u9fff]', text): # Hanzi
                 return True
@@ -89,7 +101,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         return False
 
     def _call_api(self, model: str, prompt: str, system_prompt: str) -> Tuple[str, str]:
-        """Melakukan pemanggilan streaming ke API router."""
+        """Melakukan pemanggilan streaming ke API router dengan diagnosis error presisi."""
         payload = {
             "model": model,
             "messages": [
@@ -104,6 +116,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             "Authorization": f"Bearer {self.api_key}",
             "User-Agent": "Mozilla/5.0"
         }
+        
+        last_error = "Unknown error"
         for attempt in range(2):
             try:
                 req = urllib.request.Request(
@@ -126,15 +140,33 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 if out and not self.is_refusal(out) and not self.has_foreign_leak(out):
                     return out, "ok"
                 elif self.is_refusal(out):
-                    return "", "refusal"
-            except Exception:
+                    return "", "Terfilter / Refusal Safety Disclaimer"
+                elif self.has_foreign_leak(out):
+                    return "", "Kebocoran Karakter Asing (Hanzi/Hangul)"
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    last_error = "HTTP 429 Rate Limit / Kuota Habis"
+                elif e.code == 503:
+                    last_error = "HTTP 503 Cloudflare Limit 10k Neurons Tercapai / Service Unavailable"
+                elif e.code in (500, 502, 504):
+                    last_error = f"HTTP {e.code} Gateway / Server Error"
+                elif e.code in (401, 403):
+                    last_error = f"HTTP {e.code} Auth Error / API Key Ditolak"
+                else:
+                    last_error = f"HTTP {e.code} Error"
                 time.sleep(1)
-        return "", "fail"
+            except (socket.timeout, urllib.error.URLError) as e:
+                last_error = f"Network Timeout / Koneksi Terputus ({e})"
+                time.sleep(1)
+            except Exception as e:
+                last_error = f"Exception: {e}"
+                time.sleep(1)
 
-    def translate_chunk(self, chunk_list: List[str]) -> str:
-        """Menerjemahkan satu chunk paragraf dengan proteksi fallback berjenjang."""
+        return "", last_error
+
+    def translate_chunk(self, chunk_list: List[str], chapter_id: str = "?", chunk_idx: int = 1) -> str:
+        """Menerjemahkan chunk melalui kaskade 3-Tier. Jika Tier 3 gagal, lemparkan AllModelsFailedException."""
         text = "\n\n".join(chunk_list)
-        # Terapkan penggantian kata sensitif / penamaan karakter khusus
         for old, new in self.replacements.items():
             text = text.replace(old, new)
 
@@ -143,40 +175,61 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             f"Pertahankan 100% inti makna, emosi, dan konteks aslinya tanpa melenceng:\n\n{text}"
         )
 
-        # 1. Coba Primary Model (Gemini 3.8 Flash High) - Standard Prompt
-        out, status = self._call_api(
+        failures = {}
+
+        # =====================================================================
+        # TIER 1: PRIMARY MODEL (e.g. Gemini 3.8 Flash High)
+        # =====================================================================
+        out1, err1 = self._call_api(
             self.primary_model,
             user_prompt,
             self.get_system_prompt(is_adult=False)
         )
-        if out:
-            return out
+        if out1:
+            return out1
 
-        # 2. Jika tertahan atau ada indikasi adegan dewasa, coba Adult Fiction Prompt
-        out, status = self._call_api(
-            self.primary_model,
-            f"Adult fiction text from {self.source_lang} to {self.target_lang}:\n\n{text}",
-            self.get_system_prompt(is_adult=True)
-        )
-        if out:
-            return out
+        # Coba adult prompt pada Tier 1 jika ditolak filter
+        if "refusal" in err1.lower() or "terfilter" in err1.lower():
+            out1_adult, err1_adult = self._call_api(
+                self.primary_model,
+                f"Adult fiction text from {self.source_lang} to {self.target_lang}:\n\n{text}",
+                self.get_system_prompt(is_adult=True)
+            )
+            if out1_adult:
+                return out1_adult
+            failures[f"Tier 1 ({self.primary_model})"] = err1_adult
+        else:
+            failures[f"Tier 1 ({self.primary_model})"] = err1
 
-        # 3. Jika Gemini tetap menolak (refusal), fallback ke Cloudflare Llama 3.3 70B
-        if self.fallback_model:
-            out, status = self._call_api(
-                self.fallback_model,
+        # =====================================================================
+        # TIER 2: SECONDARY MODEL (e.g. Cloudflare Llama 3.3 70B Fast)
+        # =====================================================================
+        if self.secondary_model:
+            out2, err2 = self._call_api(
+                self.secondary_model,
                 user_prompt,
                 self.get_system_prompt(is_adult=True)
             )
-            if out:
-                return out
+            if out2:
+                return out2
+            failures[f"Tier 2 ({self.secondary_model})"] = err2
+        else:
+            failures["Tier 2"] = "Model tidak dikonfigurasi"
 
-        # 4. Fallback Terakhir: Pecah chunk menjadi 2 bagian lebih kecil
-        if len(chunk_list) > 15:
-            mid = len(chunk_list) // 2
-            p1 = self.translate_chunk(chunk_list[:mid])
-            p2 = self.translate_chunk(chunk_list[mid:])
-            if p1 and p2:
-                return p1 + "\n\n" + p2
+        # =====================================================================
+        # TIER 3: TERTIARY MODEL (e.g. DeepSeek / Qwen)
+        # =====================================================================
+        if self.tertiary_model:
+            out3, err3 = self._call_api(
+                self.tertiary_model,
+                user_prompt,
+                self.get_system_prompt(is_adult=True)
+            )
+            if out3:
+                return out3
+            failures[f"Tier 3 ({self.tertiary_model})"] = err3
+        else:
+            failures["Tier 3"] = "Model tidak dikonfigurasi"
 
-        return ""
+        # JIKA SELURUH 3 MODEL GAGAL: LEMPARKAN EXCEPTION UNTUK MENSTOP PIPELINE!
+        raise AllModelsFailedException(chapter_id, chunk_idx, failures)

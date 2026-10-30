@@ -3,12 +3,14 @@
 """
 translate.py
 Pipeline Translasi Novel Master Multibahasa (Full CLI Engine):
-- Language-Agnostic: Bebas menerjemahkan dari bahasa apa pun (Korea, Jepang, China, English)
-  ke bahasa target apa pun (Indo, Eng, Prancis, dll.) via config YAML atau argumen CLI.
+- 3-Tier Model Fallback: Tier 1 (Gemini) -> Tier 2 (Cloudflare Llama) -> Tier 3 (DeepSeek/Qwen).
+- Circuit Breaker: Jika Tier 3 juga gagal (limit/error/refusal), proses langsung DIHENTIKAN otomatis,
+  melaporkan diagnosis kendala per model, dan merakit sisa bab yang sudah berhasil (parsial).
+- Language-Agnostic: Bebas menerjemahkan dari bahasa apa pun ke bahasa apa pun.
 - Strict Semantic Fidelity: Mempertahankan 100% makna inti, emosi, dan konteks asli tanpa distorsi sinonim.
-- Status & List: Melihat status terjemahan bab per bab (Done/Todo/Rasio paragraf).
-- Seleksi Bab: Memproses hanya bab tertentu (misal: --chapters 5,10-15 atau --chapters 45).
-- Audit Kualitas: Otomatis mendeteksi refusal AI, kebocoran teks asing, entitas HTML, & terjemahan kaku.
+- Status & List: Melihat status terjemahan bab per bab (--status).
+- Seleksi Bab: Memproses hanya bab tertentu (--chapters 5,10-15).
+- Audit Kualitas: Otomatis mendeteksi refusal AI, kebocoran teks asing, entitas HTML, & terjemahan kaku (--audit).
 - Inspeksi Cepat: Melihat isi terjemahan bab langsung di terminal (--view 5).
 - SQLite Cache Inline: Setiap bab tersimpan otomatis di cache.db folder novel masing-masing.
 """
@@ -22,7 +24,7 @@ import yaml
 from typing import List, Dict, Any, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from core import NovelCache, TranslationEngine, NovelParser, EbookBuilder
+from core import NovelCache, TranslationEngine, AllModelsFailedException, NovelParser, EbookBuilder
 
 REFUSAL_TERMS = [
     "tidak dapat menerjemahkan", "konten seksual", "kebijakan keamanan",
@@ -202,8 +204,9 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     translated_paras = []
     failed = False
 
-    for chunk in chunks:
-        out = engine.translate_chunk(chunk)
+    for c_idx, chunk in enumerate(chunks, 1):
+        # translate_chunk akan melempar AllModelsFailedException jika seluruh 3 model gagal
+        out = engine.translate_chunk(chunk, chapter_id=ch_id, chunk_idx=c_idx)
         if not out:
             failed = True
             break
@@ -218,11 +221,14 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
 
     id_title = raw_title
     if raw_title and not ch_data.get("is_notice"):
-        t_out = engine.translate_chunk([raw_title])
-        if t_out:
-            t_clean = parser.sanitize_translated_lines(t_out)
-            if t_clean:
-                id_title = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
+        try:
+            t_out = engine.translate_chunk([raw_title], chapter_id=ch_id, chunk_idx=0)
+            if t_out:
+                t_clean = parser.sanitize_translated_lines(t_out)
+                if t_clean:
+                    id_title = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
+        except Exception:
+            pass
 
     cache.set_chapter(ch_id, id_title, raw_title, translated_paras)
     log(f"[DONE]  Bab {ch_id} -> '{id_title}' ({len(translated_paras)} paragraf disimpan)")
@@ -308,25 +314,51 @@ def main():
 
     log(f"Target bab yang diproses: {len(target_chapters)} bab.")
 
+    circuit_broken = False
+    circuit_error = None
+
     if not args.build_only:
         log(f"Menerjemahkan dengan {args.workers} worker paralel...")
         with ThreadPoolExecutor(max_workers=args.workers) as executor:
-            futures = [
-                executor.submit(process_single_chapter, ch, novel_parser, engine, cache, args.force)
+            future_to_ch = {
+                executor.submit(process_single_chapter, ch, novel_parser, engine, cache, args.force): ch
                 for ch in target_chapters
-            ]
-            for f in as_completed(futures):
+            }
+            for f in as_completed(future_to_ch):
+                ch_info = future_to_ch[f]
                 try:
                     f.result()
+                except AllModelsFailedException as e:
+                    circuit_broken = True
+                    circuit_error = e
+                    log(f"\n[CIRCUIT BREAKER] Terdeteksi kegagalan pada seluruh 3 tier model di bab {e.chapter_id}!")
+                    # Batalkan semua task yang belum mulai
+                    for fut in future_to_ch:
+                        fut.cancel()
+                    break
                 except Exception as e:
-                    log(f"[ERROR] Exception worker: {e}")
+                    log(f"[ERROR] Exception worker pada bab {ch_info['id']}: {e}")
 
-    # Kumpulkan seluruh bab dari cache untuk merakit EPUB
+    # Kumpulkan seluruh bab dari cache untuk merakit EPUB (meskipun parsial)
     compiled_chapters = []
     for ch in raw_chapters:
         cached = cache.get_chapter(ch["id"])
         if cached and cached.get("paragraphs"):
             compiled_chapters.append(cached)
+
+    # Tangani kondisi jika terjadi Circuit Breaker
+    if circuit_broken and circuit_error:
+        print(f"\n\033[91m{'='*85}\033[0m")
+        print(f"\033[91m[CIRCUIT BREAKER: TRANSLASI DIHENTIKAN OTOMATIS]\033[0m")
+        print(f"Lokasi Berhenti : Bab {circuit_error.chapter_id} (Potongan {circuit_error.chunk_idx})")
+        print(f"Penyebab Kegagalan di Seluruh 3 Tier Model:")
+        for tier_name, reason in circuit_error.reasons.items():
+            print(f"  * {tier_name:<35} : {reason}")
+        print(f"\nTindakan Pengamanan Sistem:")
+        print(f"- Sisa antrean translasi otomatis DIHENTIKAN agar kuota API dan token tidak terbuang.")
+        print(f"- Seluruh {len(compiled_chapters)} bab yang telah sukses tetap TERSIMPAN AMAN di database SQLite.")
+        print(f"- Merakit berkas e-book & teks parsial dari bab yang telah selesai...")
+        print(f"\033[91m{'='*85}\033[0m\n")
 
     log(f"Bab lengkap di database: {len(compiled_chapters)} / {len(raw_chapters)}")
     if compiled_chapters:
@@ -341,7 +373,7 @@ def main():
             log(f"Mirror salinan cepat dibuat di: {mirror_epub}")
         except Exception:
             pass
-        log(f"EPUB & TXT berhasil diperbarui: {out_epub}")
+        log(f"EPUB & TXT tersimpan (Status: {'Parsial' if circuit_broken else 'Lengkap'}): {out_epub}")
 
 if __name__ == "__main__":
     main()
