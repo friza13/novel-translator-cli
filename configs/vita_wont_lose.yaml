@@ -47,7 +47,7 @@ standard_prompt: |
   4. KARAKTER:
      - Vita / Bianca Shamal: Gadis mungil pirang stroberi, sangat gengsian dan pantang kalah.
      - Carlyle Schultz: Pemuda saingan nomor satu yang selalu tenang, dominan, dan diam-diam sangat menyukai Bianca.
-  5. FORMAT: Setiap baris dialog (“...”) dan kalimat narasi WAJIB berdiri di baris tersendiri.
+  5. STRUKTUR PARAGRAF UTUH: Wajib mempertahankan struktur paragraf asli. Jangan memotong percakapan panjang di tengah-tengah menjadi baris/paragraf terpisah. Jangan membuat spasi/baris kosong buatan di tengah tuturan atau jeda (“...”).
   6. HANYA keluarkan hasil teks terjemahan murni tanpa basa-basi pembuka/penutup.
 
 adult_prompt: |

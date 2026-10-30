@@ -4,7 +4,8 @@ core/parser.py
 Modul Parser & Sanitizer Naskah Novel:
 - Membaca sumber input: Berkas .epub, folder berkas .txt, atau berkas .txt tunggal.
 - Membersihkan entitas HTML bocor (&#160;, &nbsp;), escape code, dan tag DOM.
-- Memecah narasi dan dialog menggunakan regex anti-clumping.
+- Anti-Clumping & Anti-Splitting Cerdas: Menjaga keutuhan percakapan panjang dan menjahit
+  kembali kutipan/dialog yang terpotong agar tidak menghasilkan spasi/baris kosong buatan.
 """
 
 import os
@@ -24,24 +25,62 @@ class NovelParser:
         clean = re.sub(r"<[^>]+>", "", p_text)
         clean = html.unescape(clean).strip()
         clean = clean.replace('\u00a0', ' ').replace('&#160;', '').replace('&nbsp;', '').strip()
+        # Normalisasi spasi berlebih
+        clean = re.sub(r'[ \t]+', ' ', clean)
         return clean
 
     @staticmethod
     def sanitize_translated_lines(translated_text: str) -> List[str]:
-        """Membersihkan output terjemahan AI dan memecah dialog per baris."""
-        lines = [l.strip() for l in translated_text.splitlines() if l.strip()]
-        result = []
-        for l in lines:
+        """
+        Membersihkan output terjemahan AI tanpa memotong percakapan panjang di tengah jalan.
+        Menghilangkan jarak spasi atau pemotongan liar di antara tanda kutip dan jeda elipsis.
+        """
+        raw_lines = [l.strip() for l in translated_text.splitlines() if l.strip()]
+        cleaned = []
+        for l in raw_lines:
+            # Hapus markdown codeblocks dan basa-basi AI
             if l.startswith("```") or l.lower().startswith("berikut") or l.lower().startswith("terjemahan:"):
                 continue
             l = re.sub(r'^(?:\\n\s*)+', '', l).strip()
             l = l.replace(r'\n', ' ').strip()
-            splits = re.split(r'(?<=[\.\!\?])\s+(?=[“"\'\「])', l)
-            for sp in splits:
-                sp = sp.strip()
-                if sp:
-                    result.append(sp)
-        return result
+            l = re.sub(r'[ \t]+', ' ', l)
+            if l:
+                cleaned.append(l)
+
+        # Stitching Cerdas: Satukan kembali tuturan percakapan yang terbelah ke baris baru
+        stitched = []
+        for line in cleaned:
+            if not stitched:
+                stitched.append(line)
+                continue
+
+            prev = stitched[-1]
+
+            # 1. Cek apakah tanda kutip buka di baris sebelumnya belum ditutup
+            open_curly = prev.count('“') - prev.count('”')
+            open_straight = prev.count('"') % 2 != 0
+
+            # 2. Cek apakah baris sebelumnya berlanjut (menggantung pada elipsis / koma)
+            ends_with_hanging = (
+                prev.endswith(',') or 
+                prev.endswith('—') or 
+                prev.endswith('-') or
+                prev.endswith('...') or
+                prev.endswith('…')
+            ) and not (prev.endswith('.”') or prev.endswith('!"') or prev.endswith('?"') or 
+                       prev.endswith('.”') or prev.endswith('!”') or prev.endswith('?”') or
+                       prev.endswith('."') or prev.endswith(')"'))
+
+            # Jika kutipan masih terbuka, sambungkan langsung ke baris sebelumnya
+            if open_curly > 0 or open_straight:
+                stitched[-1] = f"{prev} {line}"
+            # Jika baris sebelumnya menggantung dan baris baru diawali huruf kecil atau elipsis lanjutan
+            elif ends_with_hanging and (line[0].islower() or line.startswith('…') or line.startswith('...')):
+                stitched[-1] = f"{prev} {line}"
+            else:
+                stitched.append(line)
+
+        return stitched
 
     def chunk_paragraphs(self, paragraphs: List[str]) -> List[List[str]]:
         """Memecah kumpulan paragraf menjadi chunk berukuran adaptif."""

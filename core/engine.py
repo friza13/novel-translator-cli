@@ -77,8 +77,10 @@ ABSOLUTE TRANSLATION PRINCIPLES:
    - PENTING: Keluwesan gaya bahasa TIDAK BOLEH mengorbankan ketepatan makna inti konteks aslinya!
 3. INTEGRITAS TEKS LENGKAP:
    - Dilarang memotong, meringkas, menghilangkan baris, atau mengarang (halusinasi) adegan baru.
-4. FORMAT PARAGRAF:
-   - Setiap baris dialog dan setiap kalimat narasi WAJIB berdiri di baris tersendiri. Dilarang menggabungkan dialog dengan narasi."""
+4. INTEGRITAS STRUKTUR PARAGRAF (ANTI-PEMOTONGAN DIALOG):
+   - Wajib mempertahankan struktur pembagian paragraf persis seperti naskah sumber (1:1 korespondensi paragraf).
+   - Dilarang memotong percakapan panjang atau monolog menjadi baris/paragraf baru jika aslinya berada dalam satu kesatuan.
+   - Dilarang membuat spasi ke bawah atau baris kosong buatan di tengah-tengah tuturan atau jeda kalimat (“...”) yang tidak ada di naskah aslinya."""
 
         if is_adult:
             base_prompt += f"""
