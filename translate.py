@@ -2,22 +2,33 @@
 # -*- coding: utf-8 -*-
 """
 translate.py
-Entry point CLI utama untuk Pipeline Translasi Novel (Official Publishing Quality).
-
-Penggunaan:
-    python translate.py --config configs/vita_wont_lose.yaml
-    python translate.py --config configs/vita_wont_lose.yaml --build-only
-    python translate.py --novel wolf_slave
+Pipeline Translasi Novel Master (Full CLI Engine):
+- Status & List: Melihat status terjemahan bab per bab seperti Calibre (Done/Todo/Rasio paragraf).
+- Seleksi Bab: Memproses hanya bab tertentu (misal: --chapters 5,10-15 atau --chapters 45).
+- Audit Kualitas: Otomatis mendeteksi refusal AI, kebocoran teks asing, entitas HTML, & terjemahan kaku.
+- Inspeksi Cepat: Melihat isi terjemahan bab langsung di terminal (--view 5).
+- SQLite Cache Inline: Setiap bab tersimpan otomatis di cache.db folder novel masing-masing.
 """
 
 import os
 import sys
+import re
 import argparse
 import time
 import yaml
+from typing import List, Dict, Any, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from core import NovelCache, TranslationEngine, NovelParser, EbookBuilder
+
+REFUSAL_TERMS = [
+    "tidak dapat menerjemahkan", "konten seksual", "kebijakan keamanan",
+    "kebijakan keselamatan", "memuat deskripsi aktivitas seksual", "seksual eksplisit",
+    "pornografi", "materi dewasa", "i cannot translate", "as an ai", "i apologize"
+]
+BAD_CALQUES = ["dua detik", "menekukkan tangan", "seperti ini terkena", "berkedip-kedip cepat"]
+CHINESE_RE = re.compile(r'[\u4e00-\u9fff]')
+KOREAN_RE = re.compile(r'[\uac00-\ud7a3]')
 
 def load_yaml_config(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as f:
@@ -27,12 +38,149 @@ def log(msg: str):
     ts = time.strftime("[%Y-%m-%d %H:%M:%S]")
     print(f"{ts} {msg}", flush=True)
 
+def parse_chapter_selection(selection_str: str, max_count: int) -> Set[int]:
+    """Mengurai string seleksi bab seperti '1,3,5-8,20' menjadi set indeks bab (1-indexed)."""
+    selected = set()
+    if not selection_str:
+        return set(range(1, max_count + 1))
+    
+    parts = selection_str.split(",")
+    for p in parts:
+        p = p.strip()
+        if "-" in p:
+            sub = p.split("-")
+            start, end = int(sub[0]), int(sub[1])
+            for i in range(start, end + 1):
+                if 1 <= i <= max_count:
+                    selected.add(i)
+        elif p.isdigit():
+            val = int(p)
+            if 1 <= val <= max_count:
+                selected.add(val)
+    return selected
+
+def print_status_table(raw_chapters: List[Dict[str, Any]], cache: NovelCache, novel_title: str):
+    """Menampilkan tabel status per bab mirip antarmuka Calibre tapi full CLI."""
+    print(f"\n{'='*80}")
+    print(f" STATUS BAB TRANSLASI: {novel_title}")
+    print(f"{'='*80}")
+    print(f"{'No':>4} | {'ID / Berkas':<22} | {'Status':<8} | {'Paragraf (Raw->TL)':<18} | {'Judul Bab'}")
+    print(f"{'-'*5}+-{'-'*22}+-{'-'*8}+-{'-'*18}+-{'-'*25}")
+
+    done_count = 0
+    total_raw_p = 0
+    total_tl_p = 0
+
+    for idx, ch in enumerate(raw_chapters, 1):
+        ch_id = ch["id"]
+        raw_p_count = len(ch.get("paragraphs", []))
+        total_raw_p += raw_p_count
+
+        cached = cache.get_chapter(ch_id)
+        if cached and cached.get("paragraphs"):
+            tl_p_count = len(cached["paragraphs"])
+            status = "\033[92m[DONE]\033[0m"
+            done_count += 1
+            total_tl_p += tl_p_count
+            title = cached.get("title") or ch.get("raw_title") or f"Bab {idx}"
+            ratio_str = f"{raw_p_count:3d} -> {tl_p_count:3d}"
+        else:
+            status = "\033[90m[TODO]\033[0m"
+            title = ch.get("raw_title") or f"Bab {idx}"
+            ratio_str = f"{raw_p_count:3d} ->   0"
+
+        title_display = (title[:28] + '..') if len(title) > 30 else title
+        print(f"{idx:4d} | {ch_id:<22} | {status} | {ratio_str:<18} | {title_display}")
+
+    pct = (done_count / len(raw_chapters) * 100) if raw_chapters else 0
+    print(f"{'-'*80}")
+    print(f"Total: {len(raw_chapters)} Bab | Selesai: {done_count} ({pct:.1f}%) | Belum: {len(raw_chapters) - done_count}")
+    print(f"Total Paragraf: {total_raw_p} Raw -> {total_tl_p} Terjemahan")
+    print(f"{'='*80}\n")
+
+def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, novel_title: str):
+    """Mengecek dan meneliti (audit) seluruh bab terjemahan untuk menemukan kelemahan/anomali."""
+    print(f"\n{'='*80}")
+    print(f" AUDIT MUTU & VALIDASI LINGUISTIK: {novel_title}")
+    print(f"{'='*80}")
+
+    issues_found = []
+    for idx, ch in enumerate(raw_chapters, 1):
+        ch_id = ch["id"]
+        cached = cache.get_chapter(ch_id)
+        if not cached or not cached.get("paragraphs"):
+            continue
+
+        raw_count = len(ch.get("paragraphs", []))
+        paras = cached.get("paragraphs", [])
+        tl_count = len(paras)
+        full_text = "\n".join(paras).lower()
+
+        ch_issues = []
+        # 1. Cek refusal
+        for r in REFUSAL_TERMS:
+            if r in full_text:
+                ch_issues.append(f"AI Refusal ('{r}')")
+                break
+
+        # 2. Cek karakter asing
+        if CHINESE_RE.search(full_text):
+            ch_issues.append("Karakter Hanzi")
+        if KOREAN_RE.search(full_text):
+            ch_issues.append("Karakter Hangul")
+
+        # 3. Cek kebocoran HTML
+        if any(h in full_text for h in ["&#160;", "&nbsp;", "&amp;#160;"]):
+            ch_issues.append("Entitas HTML bocor")
+
+        # 4. Cek terjemahan harfiah kaku
+        for b in BAD_CALQUES:
+            if b in full_text:
+                ch_issues.append(f"Terjemahan kaku ('{b}')")
+
+        # 5. Cek rasio paragraf abnormal
+        if raw_count > 0 and (tl_count / raw_count) < 0.38:
+            ch_issues.append(f"Teks terpotong ({tl_count}/{raw_count} paras)")
+
+        if ch_issues:
+            issues_found.append((idx, ch_id, cached.get("title", f"Bab {idx}"), ch_issues))
+
+    if not issues_found:
+        print("\033[92m[PASS] SELURUH BAB LENGKAP & LOLOS AUDIT 100%! Tidak ditemukan anomali.\033[0m")
+    else:
+        print(f"\033[91m[PERHATIAN] Ditemukan {len(issues_found)} bab yang memerlukan perbaikan:\033[0m")
+        print(f"{'No':>4} | {'ID Berkas':<20} | {'Judul':<25} | {'Catatan Masalah'}")
+        print(f"{'-'*5}+-{'-'*20}+-{'-'*25}+-{'-'*30}")
+        for idx, ch_id, title, issues in issues_found:
+            t_disp = (title[:23] + '..') if len(title) > 25 else title
+            print(f"{idx:4d} | {ch_id:<20} | {t_disp:<25} | {', '.join(issues)}")
+        print(f"\nTip perbaikan: python translate.py --novel <novel> --chapters {','.join(str(x[0]) for x in issues_found)} --force\n")
+    print(f"{'='*80}\n")
+
+def view_chapter(raw_chapters: List[Dict[str, Any]], cache: NovelCache, target_idx: int):
+    """Menampilkan isi lengkap bab terjemahan di terminal untuk ricek manual."""
+    if not (1 <= target_idx <= len(raw_chapters)):
+        print(f"Error: Nomor bab harus antara 1 dan {len(raw_chapters)}")
+        return
+    ch = raw_chapters[target_idx - 1]
+    cached = cache.get_chapter(ch["id"])
+    if not cached or not cached.get("paragraphs"):
+        print(f"[INFO] Bab {target_idx} ({ch['id']}) belum diterjemahkan.")
+        return
+
+    print(f"\n{'='*70}")
+    print(f" BAB {target_idx}: {cached.get('title', ch.get('raw_title', ''))}")
+    print(f" ID: {ch['id']} | Total Paragraf: {len(cached['paragraphs'])}")
+    print(f"{'='*70}\n")
+    for p in cached["paragraphs"]:
+        print(f"{p}\n")
+    print(f"{'='*70}\n")
+
 def process_single_chapter(ch_data, parser, engine, cache, force=False):
     ch_id = ch_data["id"]
     raw_title = ch_data.get("raw_title", "")
     paras = ch_data.get("paragraphs", [])
 
-    # Cek cache
     if not force:
         cached = cache.get_chapter(ch_id)
         if cached and cached.get("paragraphs"):
@@ -47,7 +195,7 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     translated_paras = []
     failed = False
 
-    for c_idx, chunk in enumerate(chunks, 1):
+    for chunk in chunks:
         out = engine.translate_chunk(chunk)
         if not out:
             failed = True
@@ -56,16 +204,13 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
         translated_paras.extend(lines)
         time.sleep(0.2)
 
-    # Validasi rasio kelengkapan
     min_expected = max(10, int(len(paras) * 0.40))
     if failed or len(translated_paras) < min_expected:
         log(f"[WARN]  Bab {ch_id} gagal atau terpotong ({len(translated_paras)}/{len(paras)} paragraf). Tidak disimpan ke cache.")
         return ch_id, raw_title, [], False
 
-    # Dapatkan judul bahasa Indonesia jika belum ada
     id_title = raw_title
     if raw_title and not ch_data.get("is_notice"):
-        # Terjemahkan judul jika bukan notice
         t_out = engine.translate_chunk([raw_title])
         if t_out:
             t_clean = parser.sanitize_translated_lines(t_out)
@@ -77,45 +222,42 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     return ch_id, id_title, translated_paras, False
 
 def main():
-    parser = argparse.ArgumentParser(description="Pipeline Translasi Novel Master")
-    parser.add_argument("--config", "-c", type=str, help="Path ke berkas konfigurasi YAML novel")
-    parser.add_argument("--novel", "-n", type=str, help="Nama slug novel (mencari di configs/<slug>.yaml)")
+    parser = argparse.ArgumentParser(description="Pipeline Translasi Novel Master CLI")
+    parser.add_argument("--config", "-c", type=str, help="Path berkas konfigurasi YAML novel")
+    parser.add_argument("--novel", "-n", type=str, help="Nama slug novel (configs/<slug>.yaml)")
+    parser.add_argument("--status", "-s", action="store_true", help="Tampilkan tabel status bab per bab (seperti Calibre)")
+    parser.add_argument("--audit", action="store_true", help="Audit linguistik & kualitas hasil terjemahan di cache")
+    parser.add_argument("--view", "-v", type=int, help="Tampilkan isi terjemahan bab tertentu di terminal (1-indexed)")
+    parser.add_argument("--chapters", "-ch", type=str, help="Pilih bab tertentu untuk diterjemahkan (contoh: '1,5,10-15')")
     parser.add_argument("--build-only", action="store_true", help="Hanya merakit EPUB/TXT dari cache tanpa memanggil AI")
     parser.add_argument("--workers", "-w", type=int, default=4, help="Jumlah thread paralel (default: 4)")
     parser.add_argument("--force", action="store_true", help="Paksa terjemahkan ulang bab yang sudah ada di cache")
-    parser.add_argument("--limit", type=int, default=0, help="Batasi jumlah bab yang diproses (0 = semua)")
+    parser.add_argument("--limit", type=int, default=0, help="Batasi jumlah bab yang diproses")
 
     args = parser.parse_args()
 
-    # Tentukan path config
     config_path = args.config
     if not config_path and args.novel:
         config_path = os.path.join(os.path.dirname(__file__), "configs", f"{args.novel}.yaml")
 
     if not config_path or not os.path.exists(config_path):
-        print(f"Error: Berkas konfigurasi tidak ditemukan: {config_path}")
-        print("Gunakan: python translate.py --novel <nama_novel> atau --config configs/<nama_novel>.yaml")
+        print(f"Error: Konfigurasi novel tidak ditemukan: {config_path}")
+        print("Gunakan: python translate.py --novel <nama_novel> [--status | --audit | --chapters ...]")
         sys.exit(1)
 
     cfg = load_yaml_config(config_path)
     novel_slug = cfg.get("slug", "novel")
-    log(f"=== Memulai Pipeline Translasi: {cfg.get('title', novel_slug)} ===")
+    novel_title = cfg.get("title", novel_slug)
 
-    # Inisialisasi komponen
-    db_path = cfg.get("cache_db")
-    if not db_path:
-        db_path = f"/home/priz/Documents/list_novel/{novel_slug}/cache.db"
-    
+    db_path = cfg.get("cache_db", f"/home/priz/Documents/list_novel/{novel_slug}/cache.db")
     cache = NovelCache(db_path)
     engine = TranslationEngine(cfg)
     novel_parser = NovelParser(chunk_size=cfg.get("chunk_size", 35))
     builder = EbookBuilder(cfg)
 
-    # 1. Muat naskah sumber
+    # Muat naskah sumber
     source_type = cfg.get("source_type", "epub")
     source_path = cfg.get("source_path", "")
-
-    log(f"Memuat naskah sumber ({source_type}): {source_path}")
     if source_type == "epub":
         raw_chapters = novel_parser.load_from_epub(source_path)
     elif source_type == "txt_dir":
@@ -123,66 +265,65 @@ def main():
     else:
         raise ValueError(f"Tipe sumber tidak dikenal: {source_type}")
 
-    total_chapters = len(raw_chapters)
-    log(f"Total bab terdeteksi: {total_chapters}")
+    # Mode 1: Status Table
+    if args.status:
+        print_status_table(raw_chapters, cache, novel_title)
+        return
+
+    # Mode 2: Audit Linguistik
+    if args.audit:
+        run_quality_audit(raw_chapters, cache, novel_title)
+        return
+
+    # Mode 3: View Chapter
+    if args.view:
+        view_chapter(raw_chapters, cache, args.view)
+        return
+
+    # Mode 4: Eksekusi Translasi
+    log(f"=== Menjalankan Pipeline: {novel_title} ===")
+    selected_indices = parse_chapter_selection(args.chapters, len(raw_chapters))
+    target_chapters = [ch for idx, ch in enumerate(raw_chapters, 1) if idx in selected_indices]
 
     if args.limit > 0:
-        raw_chapters = raw_chapters[:args.limit]
-        log(f"Dibatasi ke {len(raw_chapters)} bab.")
+        target_chapters = target_chapters[:args.limit]
 
-    # 2. Proses Terjemahan (jika bukan build-only)
+    log(f"Target bab yang diproses: {len(target_chapters)} bab.")
+
     if not args.build_only:
-        log(f"Menjalankan penerjemahan dengan {args.workers} worker paralel...")
+        log(f"Menerjemahkan dengan {args.workers} worker paralel...")
         with ThreadPoolExecutor(max_workers=args.workers) as executor:
             futures = [
                 executor.submit(process_single_chapter, ch, novel_parser, engine, cache, args.force)
-                for ch in raw_chapters
+                for ch in target_chapters
             ]
             for f in as_completed(futures):
                 try:
                     f.result()
                 except Exception as e:
-                    log(f"[ERROR] Exception pada thread: {e}")
+                    log(f"[ERROR] Exception worker: {e}")
 
-    # 3. Kumpulkan data bab dari cache untuk assembling
-    log("Mengumpulkan data bab terjemahan dari database cache...")
+    # Kumpulkan seluruh bab dari cache untuk merakit EPUB
     compiled_chapters = []
-    missing_count = 0
-
     for ch in raw_chapters:
-        ch_id = ch["id"]
-        cached = cache.get_chapter(ch_id)
+        cached = cache.get_chapter(ch["id"])
         if cached and cached.get("paragraphs"):
             compiled_chapters.append(cached)
-        else:
-            missing_count += 1
 
-    log(f"Bab siap dirakit: {len(compiled_chapters)} / {total_chapters} (Belum selesai: {missing_count})")
-
-    if not compiled_chapters:
-        log("[ERROR] Tidak ada bab yang berhasil diterjemahkan. EPUB tidak dirakit.")
-        return
-
-    # 4. Rakit EPUB dan TXT
-    out_epub = cfg.get("out_epub", f"/home/priz/Documents/list_novel/{novel_slug}/indo/{novel_slug}_ID.epub")
-    out_txt = cfg.get("out_txt", f"/home/priz/Documents/list_novel/{novel_slug}/indo/{novel_slug}_ID.txt")
-
-    log(f"Merakit EPUB -> {out_epub}")
-    builder.build_epub(compiled_chapters, out_epub)
-
-    log(f"Merakit TXT -> {out_txt}")
-    builder.build_txt(compiled_chapters, out_txt)
-
-    # Mirror copy untuk Telegram MEDIA
-    mirror_epub = f"/home/priz/{os.path.basename(out_epub)}"
-    try:
-        import shutil
-        shutil.copyfile(out_epub, mirror_epub)
-        log(f"Mirror salinan cepat dibuat di: {mirror_epub}")
-    except Exception:
-        pass
-
-    log(f"=== Sukses! Selesai merakit {len(compiled_chapters)} bab. ===")
+    log(f"Bab lengkap di database: {len(compiled_chapters)} / {len(raw_chapters)}")
+    if compiled_chapters:
+        out_epub = cfg.get("out_epub", f"/home/priz/Documents/list_novel/{novel_slug}/indo/{novel_slug}_ID.epub")
+        out_txt = cfg.get("out_txt", f"/home/priz/Documents/list_novel/{novel_slug}/indo/{novel_slug}_ID.txt")
+        builder.build_epub(compiled_chapters, out_epub)
+        builder.build_txt(compiled_chapters, out_txt)
+        mirror_epub = f"/home/priz/{os.path.basename(out_epub)}"
+        try:
+            import shutil
+            shutil.copyfile(out_epub, mirror_epub)
+            log(f"Mirror salinan cepat dibuat di: {mirror_epub}")
+        except Exception:
+            pass
+        log(f"EPUB & TXT berhasil diperbarui: {out_epub}")
 
 if __name__ == "__main__":
     main()
