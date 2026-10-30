@@ -236,12 +236,30 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
         return ch_id, raw_title, [], False
 
     id_title = raw_title
-    if raw_title and not ch_data.get("is_notice"):
+    m_ch = re.match(r'^(?:Chapter|Episode|Bab)\s+(\d+)(.*)$', raw_title.strip(), re.IGNORECASE)
+    if m_ch:
+        ch_num = m_ch.group(1)
+        sub = m_ch.group(2).strip(" :-–—")
+        if sub:
+            try:
+                t_out = engine.translate_chunk([sub], chapter_id=ch_id, chunk_idx=0)
+                if t_out:
+                    t_clean = parser.sanitize_translated_lines(t_out)
+                    if t_clean and len(t_clean[0]) < 80 and not any(r in t_clean[0].lower() for r in REFUSAL_TERMS):
+                        sub_tl = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
+                        id_title = f"Bab {ch_num}: {sub_tl}"
+                    else:
+                        id_title = f"Bab {ch_num}"
+            except Exception:
+                id_title = f"Bab {ch_num}"
+        else:
+            id_title = f"Bab {ch_num}"
+    elif raw_title and not ch_data.get("is_notice"):
         try:
             t_out = engine.translate_chunk([raw_title], chapter_id=ch_id, chunk_idx=0)
             if t_out:
                 t_clean = parser.sanitize_translated_lines(t_out)
-                if t_clean:
+                if t_clean and len(t_clean[0]) < 80 and not any(r in t_clean[0].lower() for r in REFUSAL_TERMS):
                     id_title = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
         except Exception:
             pass
@@ -358,15 +376,15 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
         "source_lang": src_lang,
         "target_lang": tgt_lang,
         "target_lang_code": "id" if "indo" in tgt_lang.lower() else "en",
-        "tier1_model": env.get("TIER1_MODEL", "ag/gemini-3.8-flash-high"),
-        "tier1_url": env.get("TIER1_URL", default_router_url),
-        "tier1_api_key": env.get("TIER1_API_KEY", default_router_key),
-        "tier2_model": env.get("TIER2_MODEL", "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
-        "tier2_url": env.get("TIER2_URL", default_router_url),
-        "tier2_api_key": env.get("TIER2_API_KEY", default_router_key),
-        "tier3_model": env.get("TIER3_MODEL", "local-model"),
-        "tier3_url": env.get("TIER3_URL", "http://127.0.0.1:1234/v1/chat/completions"),
-        "tier3_api_key": env.get("TIER3_API_KEY", "lm-studio"),
+        "tier1_model": env.get("TIER1_MODEL") or "ag/gemini-3.8-flash-high",
+        "tier1_url": env.get("TIER1_URL") or default_router_url,
+        "tier1_api_key": env.get("TIER1_API_KEY") or default_router_key,
+        "tier2_model": env.get("TIER2_MODEL") or "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "tier2_url": env.get("TIER2_URL") or default_router_url,
+        "tier2_api_key": env.get("TIER2_API_KEY") or default_router_key,
+        "tier3_model": env.get("TIER3_MODEL") or "local-model",
+        "tier3_url": env.get("TIER3_URL") or "http://127.0.0.1:1234/v1/chat/completions",
+        "tier3_api_key": env.get("TIER3_API_KEY") or "lm-studio",
         "cover_image": novel_meta.get("cover_path", "")
     }
 

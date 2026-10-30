@@ -115,17 +115,27 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         t_lower = text.lower()
         return any(term in t_lower for term in REFUSAL_TERMS)
 
-    def has_foreign_leak(self, text: str) -> bool:
+    def has_foreign_leak(self, text: str, source_text: str = "") -> bool:
         """Memeriksa kebocoran alfabet asing jika targetnya bukan bahasa tersebut."""
         tgt = self.target_lang.lower()
         if tgt in ["indonesian", "english", "french", "german", "spanish", "id", "en"]:
-            if re.search(r'[\u4e00-\u9fff]', text): # Hanzi
+            hanzi_src = len(re.findall(r'[\u4e00-\u9fff]', source_text))
+            hangul_src = len(re.findall(r'[\uac00-\ud7a3]', source_text))
+
+            hanzi_out = len(re.findall(r'[\u4e00-\u9fff]', text))
+            hangul_out = len(re.findall(r'[\uac00-\ud7a3]', text))
+
+            if hanzi_src == 0 and hanzi_out > 3:
                 return True
-            if re.search(r'[\uac00-\ud7a3]', text): # Hangul
+            if hangul_src == 0 and hangul_out > 3:
+                return True
+            if hanzi_out > max(5, hanzi_src * 2):
+                return True
+            if hangul_out > max(5, hangul_src * 2):
                 return True
         return False
 
-    def _call_api(self, model: str, prompt: str, system_prompt: str, url: str, api_key: str) -> Tuple[str, str]:
+    def _call_api(self, model: str, prompt: str, system_prompt: str, url: str, api_key: str, source_raw: str = "") -> Tuple[str, str]:
         """Melakukan pemanggilan streaming ke API endpoint per tier."""
         is_local = "127.0.0.1" in url or "localhost" in url
 
@@ -136,12 +146,15 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 {"role": "user", "content": prompt}
             ],
             "temperature": 0.3,
-            "stream": True
+            "stream": False
         }
+        if "gemini" in model.lower() or "flash" in model.lower():
+            payload["reasoning_effort"] = "low"
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}" if api_key else "Bearer none",
-            "User-Agent": "Mozilla/5.0"
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*"
         }
         
         last_error = "Unknown error"
@@ -152,10 +165,20 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     data=json.dumps(payload).encode("utf-8"),
                     headers=headers
                 )
-                res = []
-                with urllib.request.urlopen(req, timeout=60 if is_local else 40) as resp:
-                    for line in resp:
-                        l = line.decode("utf-8", errors="ignore").strip()
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    raw_body = resp.read().decode("utf-8", errors="ignore").strip()
+
+                out = ""
+                if raw_body.startswith("{"):
+                    try:
+                        resp_json = json.loads(raw_body)
+                        out = resp_json.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    except Exception:
+                        pass
+                elif "data: " in raw_body:
+                    res = []
+                    for line in raw_body.splitlines():
+                        l = line.strip()
                         if l.startswith("data: ") and l != "data: [DONE]":
                             try:
                                 c = json.loads(l[6:])["choices"][0].get("delta", {}).get("content", "")
@@ -163,12 +186,13 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                                     res.append(c)
                             except Exception:
                                 pass
-                out = "".join(res).strip()
-                if out and not self.is_refusal(out) and not self.has_foreign_leak(out):
+                    out = "".join(res).strip()
+
+                if out and not self.is_refusal(out) and not self.has_foreign_leak(out, source_text=source_raw):
                     return out, "ok"
                 elif self.is_refusal(out):
                     return "", "Terfilter / Refusal Safety Disclaimer"
-                elif self.has_foreign_leak(out):
+                elif self.has_foreign_leak(out, source_text=source_raw):
                     return "", "Kebocoran Karakter Asing (Hanzi/Hangul)"
             except urllib.error.HTTPError as e:
                 if e.code == 429:
@@ -219,7 +243,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 user_prompt,
                 self.get_system_prompt(is_adult=False),
                 url=self.tier1_url,
-                api_key=self.tier1_api_key
+                api_key=self.tier1_api_key,
+                source_raw=text
             )
             if out1:
                 return out1
@@ -231,7 +256,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     f"Adult fiction text from {self.source_lang} to {self.target_lang}:\n\n{text}",
                     self.get_system_prompt(is_adult=True),
                     url=self.tier1_url,
-                    api_key=self.tier1_api_key
+                    api_key=self.tier1_api_key,
+                    source_raw=text
                 )
                 if out1_adult:
                     return out1_adult
@@ -250,7 +276,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 user_prompt,
                 self.get_system_prompt(is_adult=True),
                 url=self.tier2_url,
-                api_key=self.tier2_api_key
+                api_key=self.tier2_api_key,
+                source_raw=text
             )
             if out2:
                 return out2
@@ -267,7 +294,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 user_prompt,
                 self.get_system_prompt(is_adult=True),
                 url=self.tier3_url,
-                api_key=self.tier3_api_key
+                api_key=self.tier3_api_key,
+                source_raw=text
             )
             if out3:
                 return out3
