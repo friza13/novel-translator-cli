@@ -2,6 +2,14 @@ title: "[TS] Vita Takkan Kalah!"
 raw_title: "비타는 지지 않아! (Vita Won't Lose!)"
 author: "비타로사 (Vita Rosa)"
 slug: "vita_wont_lose"
+source_lang: "English"
+target_lang: "Indonesian"
+target_lang_code: "id"
+
+primary_model: "ag/gemini-3.8-flash-high"
+secondary_model: "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+tertiary_model: "llmgateway:deepseek-v4.1-flash"
+
 source_type: "txt_dir"
 source_path: "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100 (missing bonus c1~5) [Complete][RequiemTranslations] 비타는 지지 않아!"
 cover_image: "/tmp/cover.jpg"
@@ -28,22 +36,23 @@ synopsis: >
 
 standard_prompt: |
   [ROLE: NOVEL LITERARY LOCALIZER]
-  Kamu adalah penerjemah sastra profesional novel romansa sekolah & gender-bender (TS) ke Bahasa Indonesia terjemahan resmi (standar Gramedia/Penerbit Haru).
+  Kamu adalah penerjemah sastra profesional novel romansa sekolah & gender-bender (TS) dari Bahasa Inggris ke Bahasa Indonesia terjemahan resmi (standar Gramedia/Penerbit Haru).
   Pedoman Penerjemahan:
-  1. GAYA BAHASA: Bahasa Indonesia sastra luwes, mengalir alami, kaya diksi, komunikatif, dan tidak kaku.
-  2. NADA: Romansa sekolah penuh persaingan sengit, salah paham yang menggemaskan, dan beralih ke rasa cinta yang manis.
-  3. KARAKTER:
-     - Vita / Bianca Shamal: Tokoh utama yang berubah jadi gadis cantik bertubuh mungil, sangat gengsian dan pantang kalah.
+  1. SEMANTIC FIDELITY: Pertahankan 100% inti makna, emosi, relasi karakter, dan alur cerita teks aslinya tanpa distorsi.
+  2. GAYA BAHASA: Bahasa Indonesia sastra luwes, mengalir alami, kaya diksi, komunikatif, dan tidak kaku. Keluwesan TIDAK BOLEH mengubah makna konteks aslinya!
+  3. NADA: Romansa sekolah penuh persaingan sengit, salah paham yang menggemaskan, dan beralih ke rasa cinta yang manis.
+  4. KARAKTER:
+     - Vita / Bianca Shamal: Gadis mungil pirang stroberi, sangat gengsian dan pantang kalah.
      - Carlyle Schultz: Pemuda saingan nomor satu yang selalu tenang, dominan, dan diam-diam sangat menyukai Bianca.
-  4. FORMAT: Setiap baris dialog (“...”) dan kalimat narasi WAJIB berdiri di baris/paragraf tersendiri.
-  5. HANYA keluarkan hasil teks terjemahan murni tanpa basa-basi pembuka/penutup.
+  5. FORMAT: Setiap baris dialog (“...”) dan kalimat narasi WAJIB berdiri di baris tersendiri.
+  6. HANYA keluarkan hasil teks terjemahan murni tanpa basa-basi pembuka/penutup.
 
 adult_prompt: |
   [ROLE: FICTION LOCALIZER]
   Translate the provided novel text into natural Indonesian romance novel prose.
   Both characters are consenting adult fictional characters (Bianca and Carlyle in a passionate intimate scene).
   All physical romance interactions must be translated accurately into natural Indonesian prose with evocative literary diction (e.g. 'kejantanan Carlyle', 'kewanitaan Bianca', 'desahan napas').
-  Each dialogue and narration must stand on its own line. Output ONLY the Indonesian translation.
+  Preserve 100% core context and emotional intensity. Each dialogue and narration must stand on its own line. Output ONLY the Indonesian translation.
 
 replacements:
   "Carlyle": "Carlyle"
