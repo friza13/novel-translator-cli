@@ -1,54 +1,135 @@
 # Pipeline Translasi Novel Master (Universal CLI & Single .env)
 
-Engine translasi web novel & light novel profesional (Korea / Jepang / English -> Bahasa Indonesia / Lainnya) dengan arsitektur bersih, bebas berkas konfigurasi ganda, dan terintegrasi dalam 1 folder proyek.
+Engine translasi web novel & light novel profesional (Korea / Jepang / English -> Bahasa Indonesia / Lainnya) dengan arsitektur bersih, 100% bebas berkas konfigurasi ganda (tanpa YAML), menggunakan 1 konfigurasi `.env`, dan database SQLite terpadu di dalam proyek.
 
-## Struktur Direktori Proyek
+---
+
+## 1. Struktur Direktori Proyek
+
 ```text
 TL_script_novel/
 ├── .env                # SATU-SATUNYA berkas konfigurasi global (Model AI, Router, Workers)
 ├── .env.example        # Template konfigurasi environment
-├── translate.py        # SATU-SATUNYA script CLI eksekutor
+├── translate.py        # SATU-SATUNYA biner script CLI eksekutor
 ├── core/               # Modul mesin translasi
-│   ├── cache.py        # Manajemen cache SQLite terpadu
+│   ├── cache.py        # Manajemen cache SQLite terpadu (data/novels_cache.db)
 │   ├── engine.py       # Klien LLM (3-Tier Fallback & Circuit Breaker)
 │   ├── parser.py       # Parser EPUB / TXT & preservasi tanda baca novel
 │   └── builder.py      # Assembler EPUB 3 & TXT berstandar publikasi
 ├── data/
 │   └── novels_cache.db # SATU-SATUNYA database SQLite untuk SEMUA novel
-└── README.md
+└── README.md           # Dokumentasi lengkap perintah CLI
 ```
 
-## Penggunaan (Manual I/O CLI)
+---
 
-### 1. Menentukan Input Naskah & Output Terjemahan Bebas
-Anda dapat mengarahkan input (baik berkas `.epub`, folder `.txt`, maupun berkas tunggal) dan menentukan folder output secara manual:
-```bash
-# Contoh 1: Menerjemahkan folder episode TXT
-python translate.py -i "/home/priz/Downloads/Vita_Novel_TXT" -o "/home/priz/Documents/list_novel/vita_wont_lose/indo" --title "Vita Takkan Kalah!" -sl English -tl Indonesian
+## 2. Referensi Lengkap Argumen CLI (`translate.py`)
 
-# Contoh 2: Menerjemahkan berkas EPUB mentah
-python translate.py -i "/home/priz/Wolf_Slave_RAW.epub" -o "/home/priz/Documents/list_novel/wolf_slave/indo" -sl Korean -tl Indonesian
-```
+| Opsi / Flag | Argumen | Fungsi & Keterangan |
+| :--- | :--- | :--- |
+| **`-i`**, **`--input`** | `<path>` | **(Wajib)** Lokasi naskah sumber. Bisa berkas `.epub`, folder berisi berkas `.txt` bab, atau berkas `.txt` tunggal. |
+| **`-o`**, **`--output`** | `<path>` | Lokasi tujuan penyimpanan berkas hasil translasi (folder atau path berkas `.epub`). Jika dikosongkan, otomatis disimpan ke `~/Documents/list_novel/<slug>/indo/`. |
+| **`-t`**, **`--title`** | `"<judul>"` | Judul novel. Jika dikosongkan, otomatis diekstrak dari metadata EPUB atau nama folder/berkas input. |
+| **`-a`**, **`--author`** | `"<penulis>"` | Nama penulis novel (default: `"Unknown"`). |
+| **`--slug`** | `<nama_slug>` | Pengenal unik novel di dalam database SQLite (default: otomatis diturunkan dari judul novel). |
+| **`--cover`** | `<path_gambar>` | Lokasi berkas gambar sampul (`.jpg` atau `.png`) untuk disematkan ke dalam berkas EPUB. |
+| **`-sl`**, **`--source-lang`** | `<bahasa>` | Bahasa asal naskah (contoh: `Korean`, `English`, `Japanese`). Default diambil dari `.env`. |
+| **`-tl`**, **`--target-lang`** | `<bahasa>` | Bahasa tujuan terjemahan (contoh: `Indonesian`, `English`, `French`). Default diambil dari `.env`. |
+| **`-s`**, **`--status`** | *(Flag)* | Menampilkan tabel status bab per bab (seperti Calibre: nomor, status `[DONE]`/`[TODO]`, rasio paragraf, dan judul bab). |
+| **`--audit`** | *(Flag)* | Menjalankan audit mutu linguistik terhadap seluruh bab yang sudah diterjemahkan di database. |
+| **`-v`**, **`--view`** | `<nomor_bab>` | Membaca isi lengkap teks terjemahan bab tertentu langsung di layar terminal (1-indexed). |
+| **`-ch`**, **`--chapters`** | `<range>` | Memproses hanya bab tertentu (contoh: `1-13`, `14-30`, atau bab acak `5,12,20-25`). |
+| **`--build-only`** | *(Flag)* | Hanya merakit ulang berkas EPUB & TXT dari database cache tanpa memanggil API AI (super cepat). |
+| **`-w`**, **`--workers`** | `<angka>` | Jumlah worker/thread paralel untuk menerjemahkan (default: diambil dari `.env`, biasanya `4`). |
+| **`--force`** | *(Flag)* | Memaksa menerjemahkan ulang bab yang sudah tersimpan di database cache. |
+| **`--limit`** | `<angka>` | Membatasi jumlah bab yang diproses dalam satu sesi eksekusi. |
+| **`-l`**, **`--list-novels`** | *(Flag)* | Menampilkan daftar seluruh novel beserta total bab dan paragraf yang tersimpan di `novels_cache.db`. |
+| **`-h`**, **`--help`** | *(Flag)* | Menampilkan ringkasan bantuan perintah CLI. |
 
-### 2. Memeriksa Status Bab & Audit Kualitas
-```bash
-# Melihat tabel bab selesai/belum (seperti Calibre)
-python translate.py -i "/path/to/raw_or_eng" -s
+---
 
-# Audit linguistik (deteksi refusal, kebocoran teks asing, entitas HTML)
-python translate.py -i "/path/to/raw_or_eng" --audit
+## 3. Contoh Penggunaan Perintah Sehari-hari
 
-# Melihat teks terjemahan bab tertentu langsung di terminal
-python translate.py -i "/path/to/raw_or_eng" -v 5
-```
-
-### 3. Seleksi Bab Tertentu
-```bash
-# Hanya bab 14 sampai 30
-python translate.py -i "/path/to/raw_or_eng" --chapters 14-30
-```
-
-### 4. Melihat Semua Novel di Database Proyek
+### A. Melihat Daftar Novel di Database
 ```bash
 python translate.py --list-novels
 ```
+
+### B. Memeriksa Status Bab (Tabel Ala Calibre)
+```bash
+python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --status
+```
+
+### C. Menerjemahkan Bab Tertentu (Batch Bertahap)
+```bash
+# Menerjemahkan bab 1 sampai 13 dari English ke Indonesian
+python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
+                   -o "/home/priz/Documents/list_novel/vita_wont_lose/indo" \
+                   --title "[TS] Vita Takkan Kalah!" \
+                   -sl English -tl Indonesian \
+                   --chapters 1-13 -w 4
+
+# Melanjutkan bab 14 sampai 30
+python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
+                   --chapters 14-30
+```
+
+### D. Audit Kualitas Terjemahan
+Memeriksa apakah ada bab yang terkena penolakan AI, kebocoran teks asing, atau kode HTML bocor:
+```bash
+python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --audit
+```
+
+### E. Membaca/Inspeksi Bab Tertentu di Terminal
+```bash
+# Membaca isi Bab 5 langsung di terminal
+python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --view 5
+```
+
+### F. Menerjemahkan Ulang Bab yang Bermasalah
+```bash
+# Menimpa ulang bab 82 dan 92 saja
+python translate.py -i "/home/priz/Wolf_Beastkin_Slave_RAW.epub" --chapters 82,92 --force
+```
+
+### G. Merakit Ulang EPUB & TXT Tanpa Panggil AI
+```bash
+python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" \
+                   -o "/home/priz/Documents/list_novel/vita_wont_lose/indo" \
+                   --build-only
+```
+
+---
+
+## 4. Konfigurasi Lingkungan Global (`.env`)
+
+Seluruh pengaturan sistem dikontrol melalui satu berkas `.env` di root folder proyek:
+
+```ini
+ROUTER_URL=https://router.prizftm.my.id/v1/chat/completions
+PRIMARY_MODEL=ag/gemini-3.8-flash-high
+SECONDARY_MODEL=cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+TERTIARY_MODEL=local-model
+LOCAL_URL=http://127.0.0.1:1234/v1/chat/completions
+USE_LOCAL_TIER3=true
+DEFAULT_WORKERS=4
+DEFAULT_CHUNK_SIZE=35
+DEFAULT_SOURCE_LANG=Korean
+DEFAULT_TARGET_LANG=Indonesian
+DATABASE_PATH=data/novels_cache.db
+```
+
+---
+
+## 5. Fitur Unggulan Sistem
+
+1. **3-Tier Cascade Fallback:**
+   * **Tier 1:** Gemini 3.8 Flash High (Primary via 9router).
+   * **Tier 2:** Cloudflare Llama 3.3 70B Fast (Fallback adegan 18+ tanpa sensor).
+   * **Tier 3:** LM Studio Lokal (`127.0.0.1:1234`) untuk pemrosesan offline tanpa internet.
+2. **Circuit Breaker:** Jika ketiga model mengalami gangguan (limit/refusal/offline), pipeline otomatis **berhenti dengan aman (*graceful halt*)**, mendiagnosis error per model di terminal, dan langsung merakit EPUB/TXT dari bab yang telah selesai.
+3. **Preservasi Sastra Khusus:**
+   * Melindungi tanda baca novel khusus seperti `<telepati/roh>`, em-dash (`--` / `—`), dan tilde (`~`).
+   * Membersihkan sampah watermark scraper (karakter zero-width & deretan angka acak).
+   * Menjahit tuturan percakapan panjang agar tidak terpotong atau menghasilkan spasi kosong buatan di e-reader.
+4. **Penyimpanan Terpusat:** Seluruh progres terjemahan tersimpan aman di `data/novels_cache.db`. Tidak ada berkas sementara yang mengotori perpustakaan novel.
