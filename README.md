@@ -35,6 +35,7 @@ TL_script_novel/
 | **`--cover`** | `<path_gambar>` | Lokasi berkas gambar sampul (`.jpg` atau `.png`) untuk disematkan ke dalam berkas EPUB. |
 | **`-sl`**, **`--source-lang`** | `<bahasa>` | Bahasa asal naskah (contoh: `Korean`, `English`, `Japanese`). Default diambil dari `.env`. |
 | **`-tl`**, **`--target-lang`** | `<bahasa>` | Bahasa tujuan terjemahan (contoh: `Indonesian`, `English`, `French`). Default diambil dari `.env`. |
+| **`-m`**, **`--menu`** | *(Flag)* | **Mode Interaktif Terminal (TUI/Menu):** Membuka menu navigasi interaktif (ketik `1` lihat status, `2` view bab, `3` pilih bab, `0` keluar). |
 | **`-s`**, **`--status`** | *(Flag)* | Menampilkan tabel status bab per bab (seperti Calibre: nomor, status `[DONE]`/`[TODO]`, rasio paragraf, dan judul bab). |
 | **`--audit`** | *(Flag)* | Menjalankan audit mutu linguistik terhadap seluruh bab yang sudah diterjemahkan di database. |
 | **`-v`**, **`--view`** | `<nomor_bab>` | Membaca isi lengkap teks terjemahan bab tertentu langsung di layar terminal (1-indexed). |
@@ -50,12 +51,26 @@ TL_script_novel/
 
 ## 3. Contoh Penggunaan Perintah Sehari-hari
 
-### A. Melihat Daftar Novel di Database
+### A. Menjalankan Mode Menu Interaktif (TUI Menu: 1, 2, 3, 0 Kembali)
+Cukup arahkan input naskah tanpa argumen aksi tambahan, atau gunakan flag `-m` / `--menu`:
+```bash
+python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --menu
+```
+Di dalam menu ini Anda cukup mengetik angka:
+* `1` : Menampilkan tabel status seluruh bab (ala Calibre).
+* `2` : Membaca isi teks bab tertentu langsung di layar.
+* `3` : Memilih bab tertentu untuk diterjemahkan (misal `14-30`).
+* `4` : Menerjemahkan otomatis seluruh bab yang belum selesai (*Auto-TODO*).
+* `5` : Menjalankan audit mutu teks (cek refusal / kebocoran teks / kejanggalan).
+* `6` : Merakit ulang berkas EPUB 3 & TXT dari cache.
+* `0` : Keluar kembali ke terminal.
+
+### B. Melihat Daftar Novel di Database Proyek
 ```bash
 python translate.py --list-novels
 ```
 
-### B. Memeriksa Status Bab (Tabel Ala Calibre)
+### C. Memeriksa Status Bab (Satu Perintah Langsung)
 ```bash
 python translate.py -i "/home/priz/Downloads/[TS] Vita Won’t Lose! c1~100" --status
 ```
