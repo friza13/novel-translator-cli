@@ -16,6 +16,7 @@ Pipeline Translasi Novel Master Multibahasa Terpadu:
 import os
 import sys
 import re
+import json
 import argparse
 import time
 import sqlite3
@@ -257,10 +258,10 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
         return ch_id, raw_title, [], False
 
     id_title = raw_title
-    m_ch = re.match(r'^(?:Chapter|Episode|Bab)\s+(\d+)(.*)$', raw_title.strip(), re.IGNORECASE)
+    m_ch = re.match(r'^(?:(?:Chapter|Episode|Bab)\s+(\d+)|(\d+)\s*화)\s*(.*)$', raw_title.strip(), re.IGNORECASE)
     if m_ch:
-        ch_num = m_ch.group(1)
-        sub = m_ch.group(2).strip(" :-–—")
+        ch_num = m_ch.group(1) or m_ch.group(2)
+        sub = m_ch.group(3).strip(" :-–—")
         if sub:
             try:
                 t_out = engine.translate_chunk([sub], chapter_id=ch_id, chunk_idx=0)
@@ -424,7 +425,17 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
 
     # Muat raw chapters
     if os.path.isdir(input_path):
-        raw_chapters = novel_parser.load_from_txt_dir(input_path)
+        t_map = {}
+        for cand in [os.path.join(input_path, "titles.json"), os.path.join(os.path.dirname(input_path), "titles.json")]:
+            if os.path.exists(cand):
+                try:
+                    with open(cand, "r", encoding="utf-8") as tf:
+                        raw_map = json.load(tf)
+                        t_map = {int(k): v for k, v in raw_map.items()}
+                        break
+                except Exception:
+                    pass
+        raw_chapters = novel_parser.load_from_txt_dir(input_path, title_mapping=t_map)
     elif input_path.endswith(".epub"):
         raw_chapters = novel_parser.load_from_epub(input_path, asset_dir=asset_dir)
         if not cover_file:
