@@ -198,6 +198,8 @@ class NovelParser:
                         pass
                     break
 
+            frontmatter_imgs = []
+
             for s_href in spine:
                 if not s_href:
                     continue
@@ -224,21 +226,36 @@ class NovelParser:
                     if c:
                         paras.append(c)
 
-                # Filter Pintar untuk Light Novel Resmi (Hindari sampah halaman sistem & pin-up terpisah):
+                # Filter Pintar untuk Light Novel Resmi:
                 text_paras = [p for p in paras if not p.startswith('[ILUSTRASI:')]
                 fname_lower = base_fname.lower()
+                clean_text = re.sub(r'<[^>]+>', ' ', raw_html).strip()
                 
-                # 1. Lewati halaman gambar murni yang berdiri sendiri tanpa teks cerita (cover, pin-up, art gallery)
+                # Ekstrak gambar di halaman ini jika ada
+                page_imgs = re.findall(r'<image[^>]+xlink:href=\"[^\"]*/([^\"]+)\"', raw_html) or re.findall(r'<img[^>]+src=\"[^\"]*/([^\"]+)\"', raw_html) or re.findall(r'<img[^>]+src=\"([^\"]+)\"', raw_html)
+
+                # 1. Himpun ilustrasi pembuka berwarna (front-matter pin-up / art gallery) sebelum bab cerita pertama
+                if len(chapters) == 0 and page_imgs and len(clean_text) < 150:
+                    if not any(k in fname_lower for k in ['caution', 'colophon', 'bookwalker', 'allcover', 'cover']):
+                        for im in page_imgs:
+                            if not any(k in im.lower() for k in ['caution', 'colophon', 'bookwalker', 'allcover', 'cover']):
+                                if im not in frontmatter_imgs:
+                                    frontmatter_imgs.append(im)
+                    continue
+
+                # 2. Lewati halaman gambar murni yang berdiri sendiri tanpa teks jika bukan frontmatter
                 if not text_paras:
                     continue
 
-                # 2. Lewati halaman sistem penerbit (caution, colophon, iklan, toc duplikat)
+                # 3. Lewati halaman sistem penerbit (caution, colophon, iklan, toc duplikat)
                 if any(k in fname_lower for k in ['caution', 'colophon', 'bookwalker', 'allcover', 'titlepage', 'toc']):
                     continue
-                if any(k in raw_title for k in ['奥付', '注意', '目次']):
+                if any(k in raw_title for k in ['奥付', '注意', '目次', 'サムネイル']):
+                    continue
+                if '本電子書籍を示すサムネイル' in clean_text or 'ご利用上の注意' in clean_text:
                     continue
 
-                # 3. Normalisasi judul bab kosong
+                # 4. Normalisasi judul bab kosong
                 if not raw_title:
                     raw_title = text_paras[0][:40].strip() if text_paras else base_fname
 
@@ -248,7 +265,17 @@ class NovelParser:
                     "paragraphs": paras,
                     "is_notice": "notice" in s_href.lower()
                 })
-        return chapters
+
+            # Sisipkan Galeri Ilustrasi Berwarna resmi di urutan pertama naskah
+            if frontmatter_imgs:
+                chapters.insert(0, {
+                    "id": "gallery_color_illustrations",
+                    "raw_title": "Galeri Ilustrasi Berwarna",
+                    "paragraphs": [f"[ILUSTRASI: {img}]" for img in frontmatter_imgs],
+                    "is_notice": False
+                })
+
+            return chapters
 
     @classmethod
     def load_from_txt_dir(cls, dir_path: str, title_mapping: Optional[Dict[int, str]] = None) -> List[Dict[str, Any]]:
