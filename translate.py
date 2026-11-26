@@ -76,6 +76,8 @@ def find_cover_image(novel_slug: str, input_path: str = "", out_dir: str = "", e
         f"/home/priz/Documents/list_novel/{novel_slug}/cover.webp",
         os.path.join(out_dir, "..", "cover.jpg") if out_dir else "",
         os.path.join(out_dir, "..", "cover.png") if out_dir else "",
+        os.path.join(out_dir, "..", "assets", "cover.jpg") if out_dir else "",
+        os.path.join(out_dir, "..", "assets", "1.webp") if out_dir else "",
         os.path.join(out_dir, "cover.jpg") if out_dir else "",
         os.path.join(input_path, "cover.jpg") if input_path and os.path.isdir(input_path) else "",
         os.path.join(input_path, "cover.png") if input_path and os.path.isdir(input_path) else "",
@@ -244,15 +246,19 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     failed = False
 
     for c_idx, chunk in enumerate(chunks, 1):
-        out = engine.translate_chunk(chunk, chapter_id=ch_id, chunk_idx=c_idx)
+        t_start = time.time()
+        out, tier_info = engine.translate_chunk_info(chunk, chapter_id=ch_id, chunk_idx=c_idx)
+        elapsed = time.time() - t_start
         if not out:
             failed = True
             break
         lines = parser.sanitize_translated_lines(out)
         translated_paras.extend(lines)
+        log(f"   [Chunk {c_idx}/{len(chunks)}] Selesai via {tier_info} dalam {elapsed:.1f}s ({len(lines)} paragraf)")
         time.sleep(0.2)
 
-    min_expected = max(10, int(len(paras) * 0.40))
+    # Ambang batas kelolosan: jika bab sangat pendek (< 10 paragraf), cukup minimal 1 paragraf
+    min_expected = min(len(paras), max(1, int(len(paras) * 0.40)))
     if failed or len(translated_paras) < min_expected:
         log(f"[WARN]  Bab {ch_id} gagal atau terpotong ({len(translated_paras)}/{len(paras)} paragraf). Tidak disimpan ke cache.")
         return ch_id, raw_title, [], False
@@ -262,14 +268,21 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     if m_ch:
         ch_num = m_ch.group(1) or m_ch.group(2)
         sub = m_ch.group(3).strip(" :-–—")
-        if sub:
+        # Jika sub-judul hanya berisi pengulangan bab seperti "CHPTER 21" atau kosong, lewati
+        if sub and not re.match(r'^(?:Chapter|Bab|Ch)\s*\d+$', sub, re.IGNORECASE):
             try:
-                t_out = engine.translate_chunk([sub], chapter_id=ch_id, chunk_idx=0)
+                t_out, _ = engine.translate_chunk_info([sub], chapter_id=ch_id, chunk_idx=0)
                 if t_out:
                     t_clean = parser.sanitize_translated_lines(t_out)
                     if t_clean and len(t_clean[0]) < 80 and not any(r in t_clean[0].lower() for r in REFUSAL_TERMS):
                         sub_tl = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
-                        id_title = f"Bab {ch_num}: {sub_tl}"
+                        # Jika hasil translasi sub-judul masih mengandung karakter Hangul/Hanzi, buang karakter asingnya
+                        if re.search(r'[\uac00-\ud7a3\u4e00-\u9fff]', sub_tl):
+                            sub_tl = ""
+                        if sub_tl:
+                            id_title = f"Bab {ch_num}: {sub_tl}"
+                        else:
+                            id_title = f"Bab {ch_num}"
                     else:
                         id_title = f"Bab {ch_num}"
             except Exception:
@@ -282,7 +295,9 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
             if t_out:
                 t_clean = parser.sanitize_translated_lines(t_out)
                 if t_clean and len(t_clean[0]) < 80 and not any(r in t_clean[0].lower() for r in REFUSAL_TERMS):
-                    id_title = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
+                    cand = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
+                    if not re.search(r'[\uac00-\ud7a3\u4e00-\u9fff]', cand):
+                        id_title = cand
         except Exception:
             pass
 
@@ -401,7 +416,7 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
     cfg = {
         "slug": novel_slug,
         "title": novel_title,
-        "author": novel_meta.get("author", "Unknown"),
+        "author": novel_meta.get("author") or "랑향",
         "source_lang": src_lang,
         "target_lang": tgt_lang,
         "target_lang_code": "id" if "indo" in tgt_lang.lower() else "en",
@@ -444,6 +459,7 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
                 if os.path.exists(c_cand):
                     cover_file = c_cand
                     cfg["cover_image"] = cover_file
+                    builder.cover_path = cover_file
                     break
     elif input_path.endswith(".txt"):
         with open(input_path, 'r', encoding='utf-8', errors='ignore') as fp:
@@ -484,6 +500,7 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
         print(f" Judul Novel : {novel_title} ({novel_slug})")
         print(f" Bahasa      : [{src_lang} -> {tgt_lang}]")
         print(f" Progres     : {done_count} / {len(raw_chapters)} Bab ({pct:.1f}% Selesai)")
+        print(f" Workers     : {workers} Thread Paralel")
         print(f" Lokasi Out  : {out_dir}")
         print(f"{'='*80}")
         print("  [1] Lihat Tabel Status Seluruh Bab (List & Progress Ala Calibre)")
@@ -492,11 +509,13 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
         print("  [4] Terjemahkan Seluruh Bab yang Belum Selesai (Auto-TODO)")
         print("  [5] Jalankan Audit Mutu & Validasi Linguistik")
         print("  [6] Ekspor Berkas Hasil Terjemahan (Pilih: EPUB saja / TXT saja / Keduanya)")
+        print("  [7] Atur Jumlah Worker Paralel (Saat Ini: {})".format(workers))
+        print("  [8] Tambah Bab Baru / Lanjutan (Append Bab dari File TXT / Folder / EPUB Baru)")
         print("  [0] Kembali ke Daftar Novel (Library)")
         print(f"{'='*80}")
 
         try:
-            choice = input("Pilih menu [0-6]: ").strip()
+            choice = input("Pilih menu [0-8]: ").strip()
         except (KeyboardInterrupt, EOFError):
             break
 
@@ -564,16 +583,226 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
                 else:
                     print("\n[INFO] Belum ada bab yang tersimpan di cache untuk diekspor.")
             input("\nTekan Enter untuk kembali...")
+        elif choice == "7":
+            w_input = input(f"\nMasukkan jumlah worker baru (1-8) [Saat ini: {workers}]: ").strip()
+            if w_input.isdigit() and int(w_input) >= 1:
+                workers = int(w_input)
+                print(f"[SUKSES] Jumlah worker diubah menjadi {workers} thread paralel.")
+            input("Tekan Enter untuk kembali...")
+        elif choice == "8":
+            print(f"\n{'-'*60}")
+            print(" TAMBAH / LANJUTKAN BAB BARU (ONGOING APPEND)")
+            print(f"{'-'*60}")
+            app_path = input("Masukkan Path Berkas Bab Baru (EPUB / Folder TXT / Berkas TXT): ").strip()
+            app_path = app_path.replace('"', '').replace("'", "").strip()
+            if not app_path or not os.path.exists(app_path):
+                print(f"\n[ERROR] Path tidak valid: {app_path}")
+            else:
+                app_path = os.path.abspath(app_path)
+                p = NovelParser()
+                new_chaps = []
+                if os.path.isdir(app_path):
+                    new_chaps = p.load_from_txt_dir(app_path)
+                elif app_path.endswith(".epub"):
+                    new_chaps = p.load_from_epub(app_path)
+                elif app_path.endswith(".txt"):
+                    with open(app_path, 'r', encoding='utf-8', errors='ignore') as fp:
+                        lines = [l.strip() for l in fp.readlines() if l.strip()]
+                    clean_p = [p.clean_raw_paragraph(l, is_html=False) for l in lines]
+                    new_chaps = [{"id": os.path.basename(app_path), "raw_title": os.path.basename(app_path), "paragraphs": [cp for cp in clean_p if cp], "is_notice": False}]
+                
+                existing_ids = {c["id"] for c in raw_chapters}
+                added = [c for c in new_chaps if c["id"] not in existing_ids]
+                if not added:
+                    print("\n[INFO] Tidak ada bab baru yang terdeteksi (semua bab sudah ada di daftar).")
+                else:
+                    raw_chapters.extend(added)
+                    tot_p = sum(len(c.get("paragraphs", [])) for c in raw_chapters)
+                    novel_meta["total_raw_chapters"] = len(raw_chapters)
+                    novel_meta["total_raw_paragraphs"] = tot_p
+                    cache.save_novel_metadata(novel_meta)
+                    print(f"\n\033[92m[SUKSES] Berhasil menambahkan {len(added)} bab baru!\033[0m")
+                    print(f"Total bab sekarang: {len(raw_chapters)} Bab ({tot_p:,} paragraf).")
+            input("\nTekan Enter untuk kembali...")
         elif choice == "0":
             break
 
+def add_volume_to_series(series_item: Dict[str, Any], env: Dict[str, str], db_path: str):
+    """Mendaftarkan volume baru ke serial Light Novel yang sudah ada."""
+    series_title = series_item["title"]
+    volumes = series_item.get("volumes", [])
+    next_vol_num = len(volumes) + 1
+
+    print(f"\n{'-'*60}")
+    print(f" TAMBAH VOLUME BARU KE SERIAL: {series_title}")
+    print(f" Terdeteksi {len(volumes)} volume saat ini. Nomor volume baru: Volume {next_vol_num}")
+    print(f"{'-'*60}")
+
+    vol_in = input(f"Nomor Volume Baru [Default: {next_vol_num}]: ").strip()
+    if vol_in.isdigit():
+        next_vol_num = int(vol_in)
+
+    v_path = input(f"Masukkan Path Berkas Volume {next_vol_num} (EPUB): ").strip()
+    v_path = v_path.replace('"', '').replace("'", "").strip()
+    if not v_path or not os.path.exists(v_path):
+        print(f"\n[ERROR] Berkas tidak ditemukan: {v_path}")
+        input("Tekan Enter untuk batal...")
+        return
+
+    v_path = os.path.abspath(v_path)
+    sample = volumes[0] if volumes else {}
+    series_slug = series_item.get("series_key") or (sample.get("slug", "novel").split("_vol")[0])
+    vol_slug = f"{series_slug}_vol{next_vol_num:02d}"
+    vol_title = f"{series_title} - Volume {next_vol_num}"
+    src_lang = sample.get("source_lang", "Japanese")
+    tgt_lang = sample.get("target_lang", "Indonesian")
+    out_dir = sample.get("output_dir", f"/home/priz/Documents/list_novel/{series_slug}/indo")
+    asset_dir = f"/home/priz/Documents/list_novel/{series_slug}/vol{next_vol_num:02d}_assets"
+
+    print("\n[INFO] Memindai dan memfilter naskah volume...")
+    p = NovelParser()
+    raw_ch = p.load_from_epub(v_path, asset_dir=asset_dir)
+    tot_p = sum(len(c.get("paragraphs", [])) for c in raw_ch)
+
+    new_vol_data = {
+        "slug": vol_slug,
+        "title": vol_title,
+        "author": sample.get("author", "Unknown"),
+        "source_path": v_path,
+        "source_type": "epub",
+        "source_lang": src_lang,
+        "target_lang": tgt_lang,
+        "output_dir": out_dir,
+        "cover_path": "",
+        "total_raw_chapters": len(raw_ch),
+        "total_raw_paragraphs": tot_p
+    }
+    NovelCache(vol_slug, db_path=db_path).save_novel_metadata(new_vol_data)
+    print(f"\n\033[92m[SUKSES] Volume {next_vol_num} ({vol_title}) berhasil didaftarkan ke serial!\033[0m")
+    print(f"Total bab terdeteksi: {len(raw_ch)} bab ({tot_p:,} paragraf).")
+    input("Tekan Enter untuk membuka Volume baru ini...")
+    interactive_novel_menu(new_vol_data, env, db_path)
+
+def interactive_add_light_novel(env: Dict[str, str], db_path: str):
+    """Flow khusus untuk mendaftarkan novel berbentuk buku / Light Novel (Multi-Volume)."""
+    novels = NovelCache.list_all_novels(db_path)
+    grouped = group_novels_by_series(novels)
+    series_list = [g for g in grouped if g.get("is_series")]
+
+    print(f"\n{'-'*60}")
+    print(" FORMAT: NOVEL BERBENTUK BUKU / LIGHT NOVEL (MULTI-VOLUME)")
+    print(f"{'-'*60}")
+    print("  [1] Tambahkan Volume Baru ke Serial yang Sudah Ada")
+    print("  [2] Daftarkan Serial Light Novel Baru (Mulai dari Volume 1)")
+    print("  [0] Batal")
+    print(f"{'-'*60}")
+
+    ln_mode = input("Pilih mode [1-2, 0 batal]: ").strip()
+    if ln_mode == "0" or not ln_mode:
+        return
+
+    if ln_mode == "1":
+        if not series_list:
+            print("\n[INFO] Belum ada serial Light Novel yang terdaftar. Mengalihkan ke buat serial baru...")
+            ln_mode = "2"
+        else:
+            print("\n Pilih Serial yang Ingin Ditambahkan Volumenya:")
+            for s_idx, s in enumerate(series_list, 1):
+                print(f"  [{s_idx}] {s['title']} ({len(s.get('volumes', []))} Volume)")
+            s_choice = input(f"Pilih serial [1-{len(series_list)}, 0 batal]: ").strip()
+            if not s_choice.isdigit() or not (1 <= int(s_choice) <= len(series_list)):
+                return
+            target_series = series_list[int(s_choice) - 1]
+            return add_volume_to_series(target_series, env, db_path)
+
+    if ln_mode == "2":
+        print(f"\n{'-'*60}")
+        print(" BUAT SERIAL LIGHT NOVEL BARU")
+        print(f"{'-'*60}")
+        series_title = input("1. Judul Utama Serial (misal: Mushoku Tensei): ").strip()
+        if not series_title:
+            return
+        slug_default = re.sub(r'[^a-zA-Z0-9]+', '_', series_title.lower()).strip('_')
+        slug_input = input(f"2. Base Slug Serial [Default: {slug_default}]: ").strip()
+        series_slug = slug_input if slug_input else slug_default
+
+        vol_num_input = input("3. Nomor Volume Pertama [Default: 1]: ").strip()
+        vol_num = int(vol_num_input) if vol_num_input.isdigit() else 1
+
+        v_path = input(f"4. Masukkan Path Berkas Volume {vol_num} (EPUB): ").strip()
+        v_path = v_path.replace('"', '').replace("'", "").strip()
+        if not v_path or not os.path.exists(v_path):
+            print(f"\n[ERROR] Berkas tidak ditemukan: {v_path}")
+            input("Tekan Enter untuk batal...")
+            return
+
+        v_path = os.path.abspath(v_path)
+        sl_default = env.get("DEFAULT_SOURCE_LANG", "Japanese")
+        sl_input = input(f"5. Bahasa Asal [Default: {sl_default}]: ").strip()
+        src_lang = sl_input if sl_input else sl_default
+
+        tl_default = env.get("DEFAULT_TARGET_LANG", "Indonesian")
+        tl_input = input(f"6. Bahasa Tujuan [Default: {tl_default}]: ").strip()
+        tgt_lang = tl_input if tl_input else tl_default
+
+        vol_slug = f"{series_slug}_vol{vol_num:02d}"
+        vol_title = f"{series_title} - Volume {vol_num}"
+        out_dir = f"/home/priz/Documents/list_novel/{series_slug}/indo"
+        asset_dir = f"/home/priz/Documents/list_novel/{series_slug}/vol{vol_num:02d}_assets"
+
+        print("\n[INFO] Memindai dan memfilter naskah volume...")
+        p = NovelParser()
+        raw_ch = p.load_from_epub(v_path, asset_dir=asset_dir)
+        tot_p = sum(len(c.get("paragraphs", [])) for c in raw_ch)
+
+        vol_data = {
+            "slug": vol_slug,
+            "title": vol_title,
+            "author": "Unknown",
+            "source_path": v_path,
+            "source_type": "epub",
+            "source_lang": src_lang,
+            "target_lang": tgt_lang,
+            "output_dir": out_dir,
+            "cover_path": "",
+            "total_raw_chapters": len(raw_ch),
+            "total_raw_paragraphs": tot_p
+        }
+        NovelCache(vol_slug, db_path=db_path).save_novel_metadata(vol_data)
+        print(f"\n\033[92m[SUKSES] Serial '{series_title}' dengan Volume {vol_num} berhasil didaftarkan!\033[0m")
+        print(f"Total bab terdeteksi: {len(raw_ch)} bab ({tot_p:,} paragraf).")
+        input("Tekan Enter untuk membuka Volume ini...")
+        interactive_novel_menu(vol_data, env, db_path)
+
 def interactive_add_novel(env: Dict[str, str], db_path: str):
-    """Menambahkan novel baru secara interaktif (input path, bahasa, judul)."""
+    """Menambahkan novel baru secara interaktif dengan pemisahan tegas Web Novel vs Light Novel Buku."""
     print(f"\n{'='*80}")
-    print(" TAMBAH NOVEL BARU KE DATABASE")
+    print(" TAMBAH NASKAH NOVEL KE DATABASE")
+    print(f"{'='*80}")
+    print(" Pilih Format Naskah:")
+    print("  [1] Web Novel Biasa (Continuous / Bab Mengalir 1..N)")
+    print("      -> Format bab berkelanjutan (Syosetu, Kakao, Novelpia, Munpia)")
+    print("      -> Mendukung penambahan bab baru (append) kapan saja jika ongoing")
+    print()
+    print("  [2] Novel Berbentuk Buku / Light Novel (Multi-Volume / Berjilid Buku)")
+    print("      -> Format buku/LN resmi (Dengeki Bunko, Sneaker, Overlap, dll.)")
+    print("      -> Dikelompokkan per-volume dengan sekat pembatas volume & asset ilustrasi")
+    print()
+    print("  [0] Batal")
     print(f"{'='*80}")
 
-    in_path = input("1. Masukkan Path Naskah Sumber (EPUB / Folder TXT): ").strip()
+    fmt_choice = input("Pilih format [1-2, 0 batal]: ").strip()
+    if fmt_choice == "0" or not fmt_choice:
+        return
+
+    if fmt_choice == "2":
+        return interactive_add_light_novel(env, db_path)
+
+    # Format Web Novel Biasa
+    print(f"\n{'-'*60}")
+    print(" FORMAT: WEB NOVEL BIASA (CONTINUOUS)")
+    print(f"{'-'*60}")
+    in_path = input("1. Masukkan Path Naskah Sumber (EPUB / Folder TXT / Berkas TXT): ").strip()
     # Bersihkan kutipan jika di-paste dari GUI file manager
     in_path = in_path.replace('"', '').replace("'", "").strip()
     if not in_path or not os.path.exists(in_path):
@@ -633,15 +862,119 @@ def interactive_add_novel(env: Dict[str, str], db_path: str):
 
     cache = NovelCache(slug, db_path=db_path)
     cache.save_novel_metadata(novel_data)
-    print(f"\n\033[92m[SUKSES] Novel '{title}' ({slug}) berhasil didaftarkan!\033[0m")
+    print(f"\n\033[92m[SUKSES] Web Novel '{title}' ({slug}) berhasil didaftarkan!\033[0m")
     print(f"Total bab terdeteksi: {len(raw_ch)} bab ({total_raw_p:,} paragraf).")
     input("Tekan Enter untuk membuka novel ini...")
     interactive_novel_menu(novel_data, env, db_path)
+
+def group_novels_by_series(novels: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Mengelompokkan novel berseri/multi-volume agar tidak mengotori menu utama TUI.
+    Mendeteksi pola judul seperti 'Judul - Volume X' atau slug '..._vol01'.
+    """
+    groups = {}
+    order = []
+
+    for n in novels:
+        slug = n["slug"]
+        title = n.get("title", slug)
+        
+        # Deteksi pola volume di judul atau slug
+        vol_match = re.search(r'[-_ ]+(?:Volume|Vol\.?|第)[\s_]*(\d+)', title, re.IGNORECASE)
+        slug_vol_match = re.search(r'_vol(\d+)$', slug, re.IGNORECASE)
+        
+        if vol_match or slug_vol_match:
+            base_title = re.sub(r'[-_ ]+(?:Volume|Vol\.?|第)[\s_]*\d+.*$', '', title, flags=re.IGNORECASE).strip()
+            base_slug = re.sub(r'_vol\d+$', '', slug, flags=re.IGNORECASE).strip()
+            
+            series_key = base_slug or base_title
+            if series_key not in groups:
+                groups[series_key] = {
+                    "is_series": True,
+                    "series_key": series_key,
+                    "title": base_title or title,
+                    "source_lang": n.get("source_lang", "?"),
+                    "target_lang": n.get("target_lang", "?"),
+                    "volumes": []
+                }
+                order.append(series_key)
+            groups[series_key]["volumes"].append(n)
+        else:
+            groups[slug] = {
+                "is_series": False,
+                "series_key": slug,
+                "title": title,
+                "novel": n
+            }
+            order.append(slug)
+
+    result = []
+    for key in order:
+        item = groups[key]
+        if item["is_series"]:
+            item["volumes"].sort(key=lambda x: (
+                int(re.search(r'vol(\d+)', x['slug']).group(1)) if re.search(r'vol(\d+)', x['slug']) else 999
+            ))
+            tot_ch = sum(v.get("total_raw_chapters", 0) for v in item["volumes"])
+            tot_dn = sum(v.get("done_chapters", 0) for v in item["volumes"])
+            item["total_raw_chapters"] = tot_ch
+            item["done_chapters"] = tot_dn
+            result.append(item)
+        else:
+            result.append(item["novel"])
+
+    return result
+
+def interactive_volume_select_menu(series_item: Dict[str, Any], env: Dict[str, str], db_path: str):
+    """Level 1.5: Sub-menu Pemilihan Volume untuk Novel Berseri."""
+    series_title = series_item["title"]
+    volumes = series_item["volumes"]
+
+    while True:
+        refreshed_vols = []
+        for v in volumes:
+            meta = NovelCache(v["slug"], db_path=db_path).get_novel_metadata(v["slug"]) or v
+            refreshed_vols.append(meta)
+        volumes = refreshed_vols
+
+        print(f"\n{'='*80}")
+        print(" NOVEL TRANSLATOR CLI - PILIH VOLUME")
+        print(f" Serial : {series_title} ({len(volumes)} Volume Terdaftar)")
+        print(f"{'='*80}")
+        print(" Daftar Volume:")
+
+        for idx, v in enumerate(volumes, 1):
+            total = v.get("total_raw_chapters", 0)
+            done = v.get("done_chapters", 0)
+            pct = (done / total * 100) if total else 0
+            print(f"  [{idx}] {v.get('title', v['slug'])} ({v['slug']})")
+            print(f"      Progres: {done} / {total} Bab ({pct:.1f}% Selesai)")
+
+        print(f"{'-'*80}")
+        print("  [A] Tambah Volume Baru ke Serial Ini")
+        print("  [B] Kembali ke Menu Perpustakaan Utama")
+        print(f"{'='*80}")
+
+        try:
+            choice = input(f"Pilih nomor volume [1-{len(volumes)}], [A] Tambah Volume, atau [B] Kembali: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            break
+
+        if choice.upper() == "B":
+            break
+        elif choice.upper() == "A":
+            add_volume_to_series(series_item, env, db_path)
+        elif choice.isdigit() and 1 <= int(choice) <= len(volumes):
+            selected_vol = volumes[int(choice) - 1]
+            interactive_novel_menu(selected_vol, env, db_path)
+        else:
+            print("\nPilihan tidak valid. Silakan coba lagi.")
 
 def interactive_library_menu(env: Dict[str, str], db_path: str):
     """Level 1: Menu Perpustakaan Utama (Pilih Novel atau Tambah Novel Baru)."""
     while True:
         novels = NovelCache.list_all_novels(db_path)
+        grouped_items = group_novels_by_series(novels)
 
         print(f"\n{'='*80}")
         print(" NOVEL TRANSLATOR CLI - LIBRARY MANAGER")
@@ -649,16 +982,25 @@ def interactive_library_menu(env: Dict[str, str], db_path: str):
         print(f"{'='*80}")
         print(" Daftar Novel Terdaftar di Database:")
 
-        if not novels:
+        if not grouped_items:
             print("   (Belum ada novel yang terdaftar)")
         else:
-            for idx, n in enumerate(novels, 1):
-                total = n.get("total_raw_chapters", 0)
-                done = n.get("done_chapters", 0)
-                pct = (done / total * 100) if total else 0
-                pair = f"{n.get('source_lang', '?')} -> {n.get('target_lang', '?')}"
-                print(f"  [{idx}] {n['title']} ({n['slug']})")
-                print(f"      Bahasa: [{pair}] | Progres: {done} / {total} Bab ({pct:.1f}% Selesai)")
+            for idx, item in enumerate(grouped_items, 1):
+                if item.get("is_series"):
+                    total = item.get("total_raw_chapters", 0)
+                    done = item.get("done_chapters", 0)
+                    pct = (done / total * 100) if total else 0
+                    pair = f"{item.get('source_lang', '?')} -> {item.get('target_lang', '?')}"
+                    vol_count = len(item.get("volumes", []))
+                    print(f"  [{idx}] 📚 {item['title']} [{vol_count} Volume]")
+                    print(f"      Bahasa: [{pair}] | Progres Serial: {done} / {total} Bab ({pct:.1f}% Selesai)")
+                else:
+                    total = item.get("total_raw_chapters", 0)
+                    done = item.get("done_chapters", 0)
+                    pct = (done / total * 100) if total else 0
+                    pair = f"{item.get('source_lang', '?')} -> {item.get('target_lang', '?')}"
+                    print(f"  [{idx}] 📖 {item['title']} ({item['slug']})")
+                    print(f"      Bahasa: [{pair}] | Progres: {done} / {total} Bab ({pct:.1f}% Selesai)")
 
         print(f"{'-'*80}")
         print("  [A] Tambah Novel Baru (Daftarkan naskah raw/eng baru)")
@@ -666,7 +1008,7 @@ def interactive_library_menu(env: Dict[str, str], db_path: str):
         print(f"{'='*80}")
 
         try:
-            choice = input(f"Pilih nomor novel [1-{len(novels)}], [A] Tambah Baru, atau [0] Keluar: ").strip()
+            choice = input(f"Pilih nomor novel [1-{len(grouped_items)}], [A] Tambah Baru, atau [0] Keluar: ").strip()
         except (KeyboardInterrupt, EOFError):
             print("\nKeluar dari program.")
             break
@@ -676,9 +1018,12 @@ def interactive_library_menu(env: Dict[str, str], db_path: str):
         elif choice == "0":
             print("\nSampai jumpa! Keluar dari program.\n")
             break
-        elif choice.isdigit() and 1 <= int(choice) <= len(novels):
-            selected_novel = novels[int(choice) - 1]
-            interactive_novel_menu(selected_novel, env, db_path)
+        elif choice.isdigit() and 1 <= int(choice) <= len(grouped_items):
+            selected_item = grouped_items[int(choice) - 1]
+            if selected_item.get("is_series"):
+                interactive_volume_select_menu(selected_item, env, db_path)
+            else:
+                interactive_novel_menu(selected_item, env, db_path)
         else:
             print("\nPilihan tidak valid.")
 
@@ -694,6 +1039,9 @@ def main():
     parser.add_argument("--title", "-t", type=str, help="Judul novel (opsional)")
     parser.add_argument("--author", "-a", type=str, default="Unknown", help="Nama penulis")
     parser.add_argument("--slug", type=str, help="Identifier unik novel di database (opsional)")
+    parser.add_argument("--series", type=str, help="Slug atau nama serial induk (khusus Light Novel / Multi-Volume)")
+    parser.add_argument("--volume", "--vol", type=int, help="Nomor volume (khusus Light Novel / Multi-Volume)")
+    parser.add_argument("--append-chapters", type=str, help="Path ke berkas/folder bab baru untuk di-append ke web novel yang sudah ada")
     parser.add_argument("--cover", type=str, help="Path ke cover image (.jpg / .png)")
     parser.add_argument("--source-lang", "-sl", type=str, help="Bahasa asal (misal: Korean, English, Japanese)")
     parser.add_argument("--target-lang", "-tl", type=str, help="Bahasa tujuan (misal: Indonesian, English)")
@@ -758,13 +1106,24 @@ def main():
 
     # Tentukan parameter novel
     novel_title = args.title or novel_meta.get("title", "")
-    if not novel_title:
+    if args.volume and not args.title:
+        s_title = args.series or novel_title or "Novel"
+        base_s_title = re.sub(r'[-_ ]+(?:Volume|Vol\.?|第)[\s_]*\d+.*$', '', s_title, flags=re.IGNORECASE).strip()
+        novel_title = f"{base_s_title} - Volume {args.volume}"
+    elif not novel_title:
         base_name = os.path.basename(input_path)
         base_name = re.sub(r'\.(?:epub|txt|zip)$', '', base_name, flags=re.IGNORECASE)
         base_name = re.sub(r'\[.*?\]|\(.*?\)', '', base_name).strip()
         novel_title = base_name if base_name else "Novel"
 
-    novel_slug = args.slug or args.novel or novel_meta.get("slug", derive_slug(input_path, novel_title))
+    # Slug handling
+    if args.volume and not args.slug and not args.novel:
+        s_slug = args.series or novel_meta.get("slug", derive_slug(input_path, novel_title))
+        base_s_slug = re.sub(r'_vol\d+$', '', s_slug, flags=re.IGNORECASE).strip('_')
+        novel_slug = f"{base_s_slug}_vol{args.volume:02d}"
+    else:
+        novel_slug = args.slug or args.novel or novel_meta.get("slug", derive_slug(input_path, novel_title))
+
     src_lang = args.source_lang or novel_meta.get("source_lang", env.get("DEFAULT_SOURCE_LANG", "Korean"))
     tgt_lang = args.target_lang or novel_meta.get("target_lang", env.get("DEFAULT_TARGET_LANG", "Indonesian"))
     out_dir = args.output or novel_meta.get("output_dir", f"/home/priz/Documents/list_novel/{novel_slug}/indo")
@@ -773,10 +1132,39 @@ def main():
     source_type = "txt_dir" if os.path.isdir(input_path) else ("epub" if input_path.endswith(".epub") else "txt")
     cover_file = args.cover or novel_meta.get("cover_path") or find_cover_image(novel_slug, input_path, out_dir)
 
+    # Mode Append Chapters via CLI
+    if args.append_chapters:
+        app_path = os.path.abspath(args.append_chapters)
+        if not os.path.exists(app_path):
+            print(f"[ERROR] Path bab baru tidak ditemukan: {app_path}")
+            sys.exit(1)
+        p_scan = NovelParser()
+        new_ch = p_scan.load_from_txt_dir(app_path) if os.path.isdir(app_path) else p_scan.load_from_epub(app_path)
+        cur_meta = cache_lookup.get_novel_metadata(novel_slug) or novel_meta
+        if not cur_meta:
+            print(f"[ERROR] Novel dengan slug '{novel_slug}' belum terdaftar. Daftarkan dulu dengan --add-novel.")
+            sys.exit(1)
+        # Ambil chapters yang ada
+        orig_ch, cur_cache, _, _, _, _ = load_novel_objects(cur_meta, env, db_path)
+        existing_ids = {c["id"] for c in orig_ch}
+        added = [c for c in new_ch if c["id"] not in existing_ids]
+        if not added:
+            print(f"[INFO] Tidak ada bab baru untuk ditambahkan ke '{novel_slug}'.")
+            return
+        orig_ch.extend(added)
+        tot_p = sum(len(c.get("paragraphs", [])) for c in orig_ch)
+        cur_meta["total_raw_chapters"] = len(orig_ch)
+        cur_meta["total_raw_paragraphs"] = tot_p
+        cur_cache.save_novel_metadata(cur_meta)
+        print(f"\033[92m[SUKSES] Berhasil menambahkan {len(added)} bab baru ke '{novel_slug}' via CLI!\033[0m")
+        print(f"Total bab sekarang: {len(orig_ch)} Bab ({tot_p:,} paragraf).")
+        return
+
     # Mode Add Novel Langsung via CLI Flag
     if args.add_novel:
         parser_scan = NovelParser()
-        raw_ch = parser_scan.load_from_txt_dir(input_path) if source_type == "txt_dir" else parser_scan.load_from_epub(input_path)
+        asset_d = f"/home/priz/Documents/list_novel/{novel_slug}_assets"
+        raw_ch = parser_scan.load_from_txt_dir(input_path) if source_type == "txt_dir" else parser_scan.load_from_epub(input_path, asset_dir=asset_d)
         novel_record = {
             "slug": novel_slug,
             "title": novel_title,
@@ -791,7 +1179,8 @@ def main():
             "total_raw_paragraphs": sum(len(c.get("paragraphs", [])) for c in raw_ch)
         }
         NovelCache(novel_slug, db_path=db_path).save_novel_metadata(novel_record)
-        print(f"[SUKSES] Novel '{novel_title}' ({novel_slug}) berhasil didaftarkan ke database proyek!")
+        print(f"\033[92m[SUKSES] Novel '{novel_title}' ({novel_slug}) berhasil didaftarkan ke database via CLI!\033[0m")
+        print(f"Total bab bersih terdeteksi: {len(raw_ch)} Bab.")
         return
 
     # Masuk ke menu interaktif jika diminta
@@ -811,10 +1200,11 @@ def main():
         return
 
     # Siapkan Objek
+    final_author = args.author if args.author != "Unknown" else (novel_meta.get("author") or "랑향")
     novel_info = {
         "slug": novel_slug,
         "title": novel_title,
-        "author": args.author,
+        "author": final_author,
         "source_path": input_path,
         "source_type": source_type,
         "source_lang": src_lang,

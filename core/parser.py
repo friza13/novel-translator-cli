@@ -17,9 +17,12 @@ import zipfile
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional
 
+# Tag HTML untuk ruby / furigana khas Light Novel Jepang (hapus anotasi pengucapan <rt> dan <rp>)
+RUBY_ANNOTATION_RE = re.compile(r'<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>', re.IGNORECASE | re.DOTALL)
+
 # Regex tag HTML standar (hanya menghapus tag DOM nyata, BUKAN tanda kurung siku <telepati>)
 KNOWN_HTML_TAGS_RE = re.compile(
-    r'</?(?:p|div|span|em|strong|b|i|br|a|font|small|sub|sup|label|h[1-6]|ul|li|ol|body|html|head|table|tr|td|th)\b[^>]*>',
+    r'</?(?:p|div|span|em|strong|b|i|br|a|font|small|sub|sup|label|h[1-6]|ul|li|ol|body|html|head|table|tr|td|th|ruby|rb)\b[^>]*>',
     re.IGNORECASE
 )
 
@@ -56,9 +59,10 @@ class NovelParser:
         # 1. Hapus karakter siluman zero-width scraper
         clean = ZERO_WIDTH_RE.sub('', p_text)
 
-        # 2. Jika sumber berasal dari HTML/EPUB, hapus tag HTML standar
+        # 2. Jika sumber berasal dari HTML/EPUB, bersihkan anotasi furigana ruby dan tag HTML standar
         # (JANGAN menggunakan regex <[^>]+> buta karena akan menghapus teks <telepati>)
         if is_html:
+            clean = RUBY_ANNOTATION_RE.sub('', clean)
             clean = KNOWN_HTML_TAGS_RE.sub('', clean)
 
         # 3. Sanitasi entitas spasi kosong HTML
@@ -157,6 +161,13 @@ class NovelParser:
                             if not os.path.exists(target_path):
                                 with open(target_path, 'wb') as img_fp:
                                     img_fp.write(z.read(name))
+                            # Simpan salinan cover.jpg langsung ke root direktori novel dan asset_dir
+                            if 'cover' in lower and lower.endswith(('.jpg', '.jpeg', '.png', '.webp')):
+                                novel_root = os.path.dirname(os.path.abspath(asset_dir))
+                                c_root = os.path.join(novel_root, f"cover{os.path.splitext(base_fn)[1]}")
+                                if not os.path.exists(c_root):
+                                    with open(c_root, 'wb') as c_fp:
+                                        c_fp.write(z.read(name))
 
             opf_name = None
             for name in z.namelist():
@@ -212,6 +223,24 @@ class NovelParser:
                     c = cls.clean_raw_paragraph(el, is_html=True)
                     if c:
                         paras.append(c)
+
+                # Filter Pintar untuk Light Novel Resmi (Hindari sampah halaman sistem & pin-up terpisah):
+                text_paras = [p for p in paras if not p.startswith('[ILUSTRASI:')]
+                fname_lower = base_fname.lower()
+                
+                # 1. Lewati halaman gambar murni yang berdiri sendiri tanpa teks cerita (cover, pin-up, art gallery)
+                if not text_paras:
+                    continue
+
+                # 2. Lewati halaman sistem penerbit (caution, colophon, iklan, toc duplikat)
+                if any(k in fname_lower for k in ['caution', 'colophon', 'bookwalker', 'allcover', 'titlepage', 'toc']):
+                    continue
+                if any(k in raw_title for k in ['奥付', '注意', '目次']):
+                    continue
+
+                # 3. Normalisasi judul bab kosong
+                if not raw_title:
+                    raw_title = text_paras[0][:40].strip() if text_paras else base_fname
 
                 chapters.append({
                     "id": base_fname,

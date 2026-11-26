@@ -172,9 +172,10 @@ class EbookBuilder:
 
             for idx, ch in enumerate(chapters, 1):
                 raw_t = ch.get("title") or ch.get("raw_title") or ""
-                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+\d+\s*[:\-–—]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
+                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+\d+\s*[:\-–—.]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
                 if m_pref:
                     sub = m_pref.group(1).strip()
+                    sub = re.sub(r'^[\.\:\-–—\s]+', '', sub).strip()
                     heading = f"{self.lbl['chapter']} {idx}: {sub}" if sub else f"{self.lbl['chapter']} {idx}"
                 elif raw_t:
                     heading = f"{self.lbl['chapter']} {idx}: {raw_t}"
@@ -205,29 +206,46 @@ class EbookBuilder:
             zf.writestr("OEBPS/Styles/stylesheet.css", DEFAULT_CSS, compress_type=zipfile.ZIP_DEFLATED)
 
             # 4. Cover Image & Page
+            c_ext = ".jpg"
+            if not self.cover_path or not os.path.exists(self.cover_path):
+                # Fallback: cari cover di asset_dir jika ada cover.jpg / 1.webp
+                if self.asset_dir and os.path.exists(self.asset_dir):
+                    for cand_name in ["cover.jpg", "cover.png", "cover.webp", "1.webp", "01.webp"]:
+                        cand_p = os.path.join(self.asset_dir, cand_name)
+                        if os.path.exists(cand_p):
+                            self.cover_path = cand_p
+                            break
+
             has_cover = bool(self.cover_path and os.path.exists(self.cover_path))
             if has_cover:
+                c_ext = os.path.splitext(self.cover_path)[1].lower()
+                c_mime = "image/jpeg"
+                if c_ext == '.png': c_mime = "image/png"
+                elif c_ext == '.webp': c_mime = "image/webp"
+
                 with open(self.cover_path, 'rb') as f:
-                    zf.writestr("OEBPS/Images/cover.jpg", f.read(), compress_type=zipfile.ZIP_DEFLATED)
+                    zf.writestr(f"OEBPS/Images/cover{c_ext}", f.read(), compress_type=zipfile.ZIP_DEFLATED)
                 cover_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
 <head><title>Cover</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
-<body style="margin:0;padding:0;"><div class="cover-container"><img src="../Images/cover.jpg" alt="Cover"/></div></body>
+<body style="margin:0;padding:0;"><div class="cover-container"><a href="titlepage.xhtml"><img src="../Images/cover{c_ext}" alt="Cover"/></a></div></body>
 </html>"""
                 zf.writestr("OEBPS/Text/cover.xhtml", cover_xhtml, compress_type=zipfile.ZIP_DEFLATED)
 
             # 5. Title Page
             synopsis_html = f'<div class="synopsis"><p>{html.escape(self.synopsis)}</p></div>' if self.synopsis else ""
+            cover_img_html = f'<div class="cover-image-titlepage"><img src="../Images/cover{c_ext}" alt="Cover" style="max-width:280px;height:auto;margin-bottom:1.5rem;border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,0.3);"/></div>' if has_cover else ""
             title_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">
 <head><title>{self.lbl['title_page']}</title><link rel="stylesheet" type="text/css" href="../Styles/stylesheet.css"/></head>
 <body>
-    <div class="title-page">
+    <div class="title-page" style="text-align:center;">
+        {cover_img_html}
         <h1>{html.escape(self.title)}</h1>
         <div class="subtitle">{html.escape(self.raw_title)}</div>
-        <div class="meta">
+        <div class="meta" style="margin: 1.5rem 0;">
             <strong>{self.lbl['author']}:</strong> {html.escape(self.author)}<br/>
             <strong>{self.lbl['status']}:</strong> {len(chapters)} {self.lbl['chapter']} ({self.lbl['complete']})<br/>
             <strong>Genre:</strong> {html.escape(', '.join(self.genres))}
@@ -252,11 +270,18 @@ class EbookBuilder:
             ]
 
             if has_cover:
-                manifest.insert(1, '<item id="cover-img" href="Images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>')
+                c_ext = os.path.splitext(self.cover_path)[1].lower()
+                c_mime = "image/jpeg"
+                if c_ext == '.png': c_mime = "image/png"
+                elif c_ext == '.webp': c_mime = "image/webp"
+
+                manifest.insert(1, f'<item id="cover-img" href="Images/cover{c_ext}" media-type="{c_mime}" properties="cover-image"/>')
                 manifest.insert(2, '<item id="cover-page" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>')
                 spine.insert(0, '<itemref idref="cover-page"/>')
+                ncx_points.insert(0, '<navPoint id="np-cover" playOrder="0"><navLabel><text>Cover</text></navLabel><content src="Text/cover.xhtml"/></navPoint>')
 
             # 6b. Embed Ilustrasi / Gambar dari asset_dir
+            embedded_images = set()
             if self.asset_dir and os.path.exists(self.asset_dir):
                 for img_fn in sorted(os.listdir(self.asset_dir)):
                     lower = img_fn.lower()
@@ -271,6 +296,7 @@ class EbookBuilder:
 
                             with open(img_path, 'rb') as f:
                                 zf.writestr(f"OEBPS/Images/{img_fn}", f.read(), compress_type=zipfile.ZIP_DEFLATED)
+                            embedded_images.add(img_fn)
 
                             safe_id = "img_" + re.sub(r'[^a-zA-Z0-9_-]', '_', img_fn)
                             manifest.append(f'<item id="{safe_id}" href="Images/{img_fn}" media-type="{mime}"/>')
@@ -279,20 +305,40 @@ class EbookBuilder:
                 c_id = f"ch_{idx:04d}"
                 c_file = f"Text/ch_{idx:04d}.xhtml"
                 raw_t = ch.get("title") or ch.get("raw_title") or ""
-                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+(\d+)\s*[:\-–—]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
+                # Deteksi dan sanitasi judul berbahasa Jepang yang mungkin lolos
+                if "あとがき" in raw_t:
+                    raw_t = "Kata Penutup"
+                elif "序章" in raw_t:
+                    raw_t = raw_t.replace("序章", "Prolog:")
+                elif "幕間" in raw_t:
+                    raw_t = raw_t.replace("幕間", "Babak Sela:")
+                elif "断章" in raw_t:
+                    raw_t = raw_t.replace("断章", "Fragmen:")
+
+                # Lewati halaman sampah hak cipta penerbit atau desainer sampul agar tidak jadi bab
+                if any(junk in raw_t for junk in ["装丁者", "荻窪裕司", "META＋MANIERA", "ご利用上の注意", "本電子書籍を示すサムネイル"]):
+                    continue
+
+                m_pref = re.match(r'^(?:Bab|Chapter|Episode)\s+(\d+)\s*[:\-–—.]?\s*(.*)$', raw_t.strip(), re.IGNORECASE)
                 if m_pref:
                     ch_num_str = m_pref.group(1)
                     sub = m_pref.group(2).strip()
+                    sub = re.sub(r'^[\.\:\-–—\s]+', '', sub).strip()
                     heading = f"{self.lbl['chapter']} {ch_num_str}: {sub}" if sub else f"{self.lbl['chapter']} {ch_num_str}"
                     esc_subtitle = html.escape(sub) if sub else ""
                     main_title_h1 = f"{self.lbl['chapter']} {ch_num_str}"
-                elif any(k in raw_t.lower() for k in ["galeri", "catatan", "penutup", "prolog", "epilog", "notice"]):
+                elif any(k in raw_t.lower() for k in [
+                    "bab", "chapter", "episode", "galeri", "catatan", "penutup", "pengantar", 
+                    "prolog", "epilog", "notice", "interlude", "babak sela", "fragmen", 
+                    "monolog", "jejak luka"
+                ]):
                     heading = raw_t
                     esc_subtitle = ""
                     main_title_h1 = html.escape(raw_t)
                 elif raw_t:
-                    heading = f"{self.lbl['chapter']} {idx}: {raw_t}"
-                    esc_subtitle = html.escape(raw_t)
+                    clean_raw = re.sub(r'^[\.\:\-–—\s]+', '', raw_t).strip()
+                    heading = f"{self.lbl['chapter']} {idx}: {clean_raw}"
+                    esc_subtitle = html.escape(clean_raw)
                     main_title_h1 = f"{self.lbl['chapter']} {idx}"
                 else:
                     heading = f"{self.lbl['chapter']} {idx}"
@@ -304,12 +350,29 @@ class EbookBuilder:
                 # Render paragraf dan ilustrasi
                 rendered_paras = []
                 for p in ch.get("paragraphs", []):
-                    img_match = re.match(r'^\[(?:ILUSTRASI|ILLUSTRATION):\s*([^\]]+)\]$', p.strip(), re.IGNORECASE)
+                    clean_p = p.strip().strip('*_').strip()
+                    # Cek apakah ini tag ilustrasi dummy/halusinasi, jika ya abaikan sama sekali agar tidak jadi <p> teks
+                    m_any_dummy = re.search(r'\[(?:ILUSTRASI|ILLUSTRATION|ILLUSTRASI):\s*([^\]]+)\]', clean_p, re.IGNORECASE)
+                    if m_any_dummy:
+                        cand_name = m_any_dummy.group(1).strip().lower()
+                        if any(d in cand_name for d in ['nama_file', 'gang_gelap', '0123456789']) or cand_name in ['01', '1']:
+                            continue
+
+                    img_match = re.match(r'^\[(?:ILUSTRASI|ILLUSTRATION):\s*([^\]]+)\]$', clean_p, re.IGNORECASE)
                     if img_match:
-                        img_fn = os.path.basename(img_match.group(1).strip())
-                        rendered_paras.append(
-                            f'<div class="illustration-container"><img src="../Images/{img_fn}" alt="Ilustrasi" /></div>'
-                        )
+                        raw_fn = img_match.group(1).strip()
+                        img_fn = os.path.basename(raw_fn)
+                        # Validasi ketat: hanya buat tag <img> jika berekstensi gambar valid dan ada di embedded_images
+                        lower_fn = img_fn.lower()
+                        valid_ext = any(lower_fn.endswith(ext) for ext in ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg'])
+                        is_dummy = any(d in lower_fn for d in ['nama_file', 'gang_gelap', '0123456789']) or len(lower_fn) < 4
+                        if valid_ext and not is_dummy and (not embedded_images or img_fn in embedded_images):
+                            rendered_paras.append(
+                                f'<div class="illustration-container"><a href="../Images/{img_fn}"><img src="../Images/{img_fn}" alt="Ilustrasi" /></a></div>'
+                            )
+                        else:
+                            # Abaikan tag halusinasi gambar dummy
+                            continue
                     else:
                         rendered_paras.append(f"<p>{html.escape(p)}</p>")
 
@@ -336,6 +399,7 @@ class EbookBuilder:
 
             # 7. nav.xhtml
             nav_items_html = "\n".join(f"                {li}" for li in nav_li)
+            cover_nav_item = '            <li><a href="cover.xhtml">Cover</a></li>\n' if has_cover else ""
             nav_xhtml = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{lang}">
@@ -344,7 +408,7 @@ class EbookBuilder:
     <nav epub:type="toc" id="toc">
         <h1>{self.lbl['toc']}</h1>
         <ol>
-            <li><a href="titlepage.xhtml">{self.lbl['title_page']}</a></li>
+{cover_nav_item}            <li><a href="titlepage.xhtml">{self.lbl['title_page']}</a></li>
 {nav_items_html}
         </ol>
     </nav>
@@ -374,7 +438,7 @@ class EbookBuilder:
         <dc:language>{lang}</dc:language>
         <dc:description>{html.escape(self.synopsis)}</dc:description>
         <meta property="dcterms:modified">{datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}</meta>
-        {"<meta name='cover' content='cover-img'/>" if has_cover else ""}
+        {"<meta name=\"cover\" content=\"cover-img\"/>" if has_cover else ""}
     </metadata>
     <manifest>{"".join(manifest)}</manifest>
     <spine toc="ncx">{"".join(spine)}</spine>
