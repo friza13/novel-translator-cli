@@ -229,7 +229,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     out = re.sub(r'<think>.*?</think>', '', out, flags=re.DOTALL).strip()
 
                 # Bersihkan pembuka percakapan AI di awal output jika ada
-                out = re.sub(r'(?i)^(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?terjemahan(?:nya)?(?:\s+ke\s+dalam\s+bahasa\s+indonesia)?:?\s*\n*|tentu,?\s+(?:berikut|ini)\s+terjemahan(?:nya)?:?\s*\n*)', '', out).strip()
+                out = re.sub(r'(?i)^(?:(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?|dari\s+)?teks\s+(?:fiksi\s+|novel\s+)?tersebut\s+ke\s+dalam\s+bahasa\s+indonesia.*?:?\s*\n*|berikut\s+(?:adalah\s+)?(?:hasil\s+)?terjemahan(?:nya)?(?:\s+ke\s+dalam\s+bahasa\s+indonesia)?.*?:?\s*\n*|tentu,?\s+(?:berikut|ini)\s+terjemahan(?:nya)?.*?:?\s*\n*)', '', out).strip()
 
                 # Bersihkan blok catatan penerjemah / glosarium di akhir jika ada
                 out = re.sub(r'(?i)\n*(?:\*\*|###)?\s*(?:catatan(?:\s+istilah|\s+penerjemah|\s+tambahan)?|glosarium|translator[\'’]?s?\s*notes?):.*$', '', out, flags=re.DOTALL).strip()

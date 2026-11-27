@@ -80,6 +80,24 @@ class NovelParser:
         return clean
 
     @staticmethod
+    def is_ai_preamble(text: str) -> bool:
+        """Mendeteksi kalimat pembuka/basa-basi/bocoran prompt dari AI (misal: 'teks fiksi tersebut ke dalam bahasa Indonesia...')."""
+        t = text.strip()
+        if not t or len(t) > 200:
+            return False
+        patterns = [
+            r'(?i)^(?:(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?|dari\s+)?teks\s+(?:fiksi\s+|novel\s+)?tersebut\s+ke\s+dalam\s+bahasa\s+indonesia.*?:?)$',
+            r'(?i)^(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?terjemahan(?:nya)?(?:\s+ke\s+dalam\s+bahasa\s+indonesia)?.*?:?)$',
+            r'(?i)^(?:tentu,?\s+(?:berikut|ini)\s+terjemahan(?:nya)?.*?:?)$',
+            r'(?i)^(?:ini\s+(?:adalah\s+)?terjemahan(?:nya)?\s+ke\s+dalam\s+bahasa\s+indonesia.*?:?)$',
+            r'(?i)^[-*•]?\s*(?:semua\s+tanda\s+baca\s+dan\s+)?struktur\s+paragraf(?:\s+dan\s+dialog)?\s+(?:dipertahankan|tidak\s+dipotong).*?$',
+            r'(?i)^(?:berikut\s+adalah\s+teks\s+(?:novel\s+)?fiksi\s+yang\s+diterjemahkan.*?:?)$',
+            r'(?i)^(?:berikut\s+terjemahan(?:\s+bab\s+ini)?.*?:?)$',
+            r'(?i)^(?:teks\s+(?:novel\s+|cerita\s+|fiksi\s+)?(?:di\s+atas|tersebut)\s+telah\s+diterjemahkan.*?:?)$'
+        ]
+        return any(re.search(p, t) for p in patterns)
+
+    @staticmethod
     def sanitize_translated_lines(translated_text: str) -> List[str]:
         """
         Membersihkan output terjemahan AI tanpa memotong percakapan panjang di tengah jalan.
@@ -88,15 +106,15 @@ class NovelParser:
         raw_lines = [l.strip() for l in translated_text.splitlines() if l.strip()]
         cleaned = []
         for l in raw_lines:
-            # Hapus markdown codeblocks dan basa-basi AI
-            if l.startswith("```") or l.lower().startswith("berikut") or l.lower().startswith("terjemahan:"):
+            # Hapus markdown codeblocks dan basa-basi AI / bocoran prompt
+            if l.startswith("```") or NovelParser.is_ai_preamble(l):
                 continue
             l = re.sub(r'^(?:\\n\s*)+', '', l).strip()
             l = l.replace(r'\n', ' ').strip()
             # Hapus karakter zero-width jika AI memantulkannya kembali
             l = ZERO_WIDTH_RE.sub('', l)
             l = re.sub(r'[ \t]+', ' ', l)
-            if l:
+            if l and not NovelParser.is_ai_preamble(l):
                 cleaned.append(l)
 
         # Stitching Cerdas: Satukan kembali tuturan percakapan yang terbelah ke baris baru
@@ -271,7 +289,7 @@ class NovelParser:
                 chapters.insert(0, {
                     "id": "gallery_color_illustrations",
                     "raw_title": "Galeri Ilustrasi Berwarna",
-                    "paragraphs": [f"[ILUSTRASI: {img}]" for img in frontmatter_imgs],
+                    "paragraphs": ["Koleksi ilustrasi pembuka berwarna resmi untuk volume ini."] + [f"[ILUSTRASI: {img}]" for img in frontmatter_imgs],
                     "is_notice": False
                 })
 
