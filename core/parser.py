@@ -86,14 +86,14 @@ class NovelParser:
         if not t or len(t) > 200:
             return False
         patterns = [
-            r'(?i)^(?:(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?|dari\s+)?teks\s+(?:fiksi\s+|novel\s+)?tersebut\s+ke\s+dalam\s+bahasa\s+indonesia.*?:?)$',
+            r'(?i)^(?:(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?|dari\s+)?teks\s+(?:(?:novel|fiksi|cerita)\s+)*tersebut\s+ke\s+dalam\s+bahasa\s+indonesia.*?:?)$',
             r'(?i)^(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?terjemahan(?:nya)?(?:\s+ke\s+dalam\s+bahasa\s+indonesia)?.*?:?)$',
             r'(?i)^(?:tentu,?\s+(?:berikut|ini)\s+terjemahan(?:nya)?.*?:?)$',
             r'(?i)^(?:ini\s+(?:adalah\s+)?terjemahan(?:nya)?\s+ke\s+dalam\s+bahasa\s+indonesia.*?:?)$',
             r'(?i)^[-*•]?\s*(?:semua\s+tanda\s+baca\s+dan\s+)?struktur\s+paragraf(?:\s+dan\s+dialog)?\s+(?:dipertahankan|tidak\s+dipotong).*?$',
-            r'(?i)^(?:berikut\s+adalah\s+teks\s+(?:novel\s+)?fiksi\s+yang\s+diterjemahkan.*?:?)$',
+            r'(?i)^(?:berikut\s+adalah\s+teks\s+(?:(?:novel|fiksi|cerita)\s+)*yang\s+diterjemahkan.*?:?)$',
             r'(?i)^(?:berikut\s+terjemahan(?:\s+bab\s+ini)?.*?:?)$',
-            r'(?i)^(?:teks\s+(?:novel\s+|cerita\s+|fiksi\s+)?(?:di\s+atas|tersebut)\s+telah\s+diterjemahkan.*?:?)$'
+            r'(?i)^(?:teks\s+(?:(?:novel|fiksi|cerita)\s+)*(?:di\s+atas|tersebut)\s+telah\s+diterjemahkan.*?:?)$'
         ]
         return any(re.search(p, t) for p in patterns)
 
