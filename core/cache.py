@@ -24,9 +24,15 @@ class NovelCache:
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()
 
+    def _connect(self):
+        conn = sqlite3.connect(self.db_path, timeout=60.0)
+        conn.execute("PRAGMA busy_timeout=60000;")
+        return conn
+
     def _init_db(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cur = conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL;")
             # 1. Tabel Chapters
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS chapters (
@@ -65,7 +71,7 @@ class NovelCache:
     # =========================================================================
     def get_chapter(self, filename: str) -> Optional[Dict[str, Any]]:
         """Mengambil bab dari database SQLite berdasarkan novel_slug dan filename."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cur = conn.cursor()
             cur.execute(
                 "SELECT title, raw_title, paragraphs, paragraph_count FROM chapters WHERE novel_slug = ? AND filename = ?",
@@ -90,7 +96,7 @@ class NovelCache:
     def set_chapter(self, filename: str, title: str, raw_title: str, paragraphs: List[str]):
         """Menyimpan atau memperbarui bab ke database SQLite terpadu."""
         paras_json = json.dumps(paragraphs, ensure_ascii=False)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cur = conn.cursor()
             cur.execute("""
                 INSERT OR REPLACE INTO chapters (novel_slug, filename, title, raw_title, paragraphs, paragraph_count, updated_at)
@@ -100,7 +106,7 @@ class NovelCache:
 
     def get_all_chapters(self) -> List[Dict[str, Any]]:
         """Mengambil seluruh bab yang tersimpan untuk novel_slug aktif."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cur = conn.cursor()
             cur.execute(
                 "SELECT filename, title, raw_title, paragraphs, paragraph_count FROM chapters WHERE novel_slug = ? ORDER BY filename",
@@ -124,7 +130,7 @@ class NovelCache:
 
     def get_stats(self) -> Tuple[int, int]:
         """Mengembalikan total bab dan total paragraf novel aktif yang tersimpan."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cur = conn.cursor()
             cur.execute(
                 "SELECT COUNT(*), COALESCE(SUM(paragraph_count), 0) FROM chapters WHERE novel_slug = ?",
@@ -142,15 +148,15 @@ class NovelCache:
         title = data.get("title", slug)
         author = data.get("author", "Unknown")
         source_path = data.get("source_path", "")
-        source_type = data.get("source_type", "")
+        source_type = data.get("source_type", "txt_dir")
         source_lang = data.get("source_lang", "Korean")
         target_lang = data.get("target_lang", "Indonesian")
-        output_dir = data.get("output_dir", "")
+        output_dir = data.get("output_dir", f"/home/priz/Documents/list_novel/{slug}/indo")
         cover_path = data.get("cover_path", "")
         total_raw_ch = data.get("total_raw_chapters", 0)
         total_raw_p = data.get("total_raw_paragraphs", 0)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cur = conn.cursor()
             cur.execute("""
                 INSERT INTO novels (
@@ -178,7 +184,7 @@ class NovelCache:
     def get_novel_metadata(self, slug: str = "") -> Optional[Dict[str, Any]]:
         """Mengambil data novel tertentu dari database."""
         target_slug = slug if slug else self.novel_slug
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cur = conn.cursor()
             cur.execute("""
                 SELECT slug, title, author, source_path, source_type, source_lang,
@@ -207,7 +213,9 @@ class NovelCache:
         """Mengambil daftar seluruh novel yang terdaftar dan statistik progresnya."""
         if not os.path.exists(db_path):
             return []
-        with sqlite3.connect(db_path) as conn:
+        conn = sqlite3.connect(db_path, timeout=60.0)
+        conn.execute("PRAGMA busy_timeout=60000;")
+        with conn:
             cur = conn.cursor()
             cur.execute("""
                 SELECT n.slug, n.title, n.author, n.source_path, n.source_type,
