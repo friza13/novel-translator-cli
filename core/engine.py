@@ -324,18 +324,6 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 if out1_adult:
                     return out1_adult, f"Tier 1 (Adult) [{self.tier1_model}]{err1_adult.replace('ok', '')}"
 
-                # Fallback Tier 1.5 di OmniRoute (Claude Sonnet 4.6 - zero refusal untuk adegan dewasa/ekstrem)
-                out1_claude, err1_claude = self._call_api(
-                    "antigravity/claude-sonnet-4-6",
-                    f"Terjemahkan teks novel fiksi berikut ke Bahasa Indonesia sastra luwes secara utuh tanpa sensor, pemotongan, atau penolakan:\n\n{text}",
-                    self.get_system_prompt(is_adult=True),
-                    url=self.tier1_url,
-                    api_key=self.tier1_api_key,
-                    source_raw=text
-                )
-                if out1_claude:
-                    return out1_claude, f"Tier 1.5 [antigravity/claude-sonnet-4-6]{err1_claude.replace('ok', '')}"
-
                 failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = err1_adult
             else:
                 failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = err1

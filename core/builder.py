@@ -368,7 +368,7 @@ class EbookBuilder:
                         is_dummy = any(d in lower_fn for d in ['nama_file', 'gang_gelap', '0123456789']) or len(lower_fn) < 4
                         if valid_ext and not is_dummy and (not embedded_images or img_fn in embedded_images):
                             rendered_paras.append(
-                                f'<div class="illustration-container"><a href="../Images/{img_fn}"><img src="../Images/{img_fn}" alt="Ilustrasi" /></a></div>'
+                                f'<div class="illustration-container"><img src="../Images/{img_fn}" alt="Ilustrasi" /></div>'
                             )
                         else:
                             # Abaikan tag halusinasi gambar dummy
