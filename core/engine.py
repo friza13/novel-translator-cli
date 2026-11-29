@@ -154,14 +154,10 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             hanzi_out = len(re.findall(r'[\u4e00-\u9fff]', clean_text))
             hangul_out = len(re.findall(r'[\uac00-\ud7a3]', clean_text))
 
-            # Deteksi kebocoran: hanya anggap bocor jika proporsi atau jumlah karakter asing signifikan
-            if hanzi_src == 0 and hanzi_out > 10:
+            # Deteksi kebocoran: target Indonesia/Latin tidak boleh memuat karakter Hanzi/Hangul
+            if hanzi_out > 3:
                 return True
-            if hangul_src == 0 and hangul_out > 10:
-                return True
-            if hanzi_src > 0 and (hanzi_out > 60 or (len(clean_text) > 0 and hanzi_out / len(clean_text) > 0.20)):
-                return True
-            if hangul_src > 0 and (hangul_out > 60 or (len(clean_text) > 0 and hangul_out / len(clean_text) > 0.20)):
+            if hangul_out > 3:
                 return True
             return False
         return False
