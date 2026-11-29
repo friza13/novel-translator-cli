@@ -159,6 +159,16 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 return True
             if hangul_out > 3:
                 return True
+
+            # Deteksi kebocoran bahasa Inggris jika target adalah Bahasa Indonesia
+            if tgt in ["indonesian", "id"]:
+                words = [w.lower().strip(".,!?\"'’“”()[]-—") for w in clean_text.split()]
+                if len(words) >= 15:
+                    eng_stopwords = {"the", "and", "with", "her", "his", "was", "were", "she", "he", "that", "this", "from", "into", "began", "their", "them", "they", "could", "would", "about"}
+                    eng_hits = sum(1 for w in words if w in eng_stopwords)
+                    if eng_hits >= 5 and (eng_hits / len(words)) >= 0.12:
+                        return True
+
             return False
         return False
 
@@ -311,7 +321,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             if "refusal" in err1.lower() or "terfilter" in err1.lower():
                 out1_adult, err1_adult = self._call_api(
                     self.tier1_model,
-                    f"Adult fiction text from {self.source_lang} to {self.target_lang}:\n\n{text_softened}",
+                    f"Terjemahkan teks fiksi dewasa berikut ke Bahasa Indonesia sastra luwes secara penuh dan alami:\n\n{text_softened}",
                     self.get_system_prompt(is_adult=True),
                     url=self.tier1_url,
                     api_key=self.tier1_api_key,
