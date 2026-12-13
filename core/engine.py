@@ -285,7 +285,10 @@ class TranslationEngine:
         # Batas aman 80-120 paragraf (atau 1 bab penuh <= 150) untuk model context besar
         # agar prosa tetap tajam 1:1 tanpa clumping / diringkas model.
         if ctx >= 200_000:
-            if family == "deepseek":
+            if "oao.ai.id" in (self.tier1_url or ""):
+                chunk_size = 75
+                single_chapter_max = 90
+            elif family == "deepseek":
                 chunk_size = 80
                 single_chapter_max = 100
             else:
@@ -603,9 +606,9 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     return "", last_error
 
                 if out and not self.is_refusal(out, source_text=source_raw) and not self.has_foreign_leak(out, source_text=source_raw):
-                    truncated, actual_lines = self._is_truncated_output(out, expected_lines)
-                    if truncated:
-                        last_error = f"Output terpotong ({actual_lines}/{expected_lines} paragraf)"
+                    anomaly = self._detect_output_anomaly(out, expected_lines, source_raw)
+                    if anomaly:
+                        last_error = anomaly
                         if attempt < max_attempts - 1:
                             time.sleep(1)
                             continue
@@ -663,16 +666,38 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         return "", last_error
 
     @staticmethod
-    def _is_truncated_output(out_text: str, expected_lines: int) -> Tuple[bool, int]:
-        """Mendeteksi jika respons model terpotong jauh di bawah jumlah paragraf sumber."""
-        if expected_lines < 15:
-            return False, 0
+    def _detect_output_anomaly(out_text: str, expected_lines: int, source_raw: str = "") -> str:
+        """Mendeteksi output terpotong, duplikasi stream, loop berulang, atau clumping parah."""
         lines = [l.strip() for l in out_text.splitlines() if l.strip()]
-        if lines and re.match(r'^\[{1,2}\s*JUDUL_BAB\s*\]{1,2}', lines[0], re.IGNORECASE):
+        if not lines:
+            return "Output kosong"
+
+        marker_re = re.compile(r'\[{1,2}\s*JUDUL_BAB\s*\]{1,2}', re.IGNORECASE)
+        marker_hits = [idx for idx, l in enumerate(lines) if marker_re.search(l)]
+        if len(marker_hits) > 1 or (len(marker_hits) == 1 and marker_hits[0] > 0):
+            return "Anomali stream: penanda judul muncul ulang di tengah teks"
+
+        if lines and marker_re.match(lines[0]):
             lines = lines[1:]
+
         actual = len(lines)
-        min_ok = max(5, int(expected_lines * 0.55))
-        return actual < min_ok, actual
+        if actual >= 20 and len(set(lines)) < actual * 0.70:
+            return f"Anomali loop repetisi ({len(set(lines))}/{actual} baris unik)"
+
+        if expected_lines >= 15:
+            min_ok = max(5, int(expected_lines * 0.55))
+            if actual < min_ok:
+                return f"Output terpotong ({actual}/{expected_lines} paragraf)"
+            max_ok = max(expected_lines + 15, int(expected_lines * 1.45))
+            if actual > max_ok:
+                return f"Anomali duplikasi output ({actual}/{expected_lines} paragraf)"
+
+        max_src_p = max((len(p) for p in source_raw.split("\n\n") if p.strip()), default=0) if source_raw else 0
+        max_out_p = max((len(l) for l in lines), default=0)
+        if max_out_p > max(2000, max_src_p * 4):
+            return f"Anomali clumping paragraf raksasa ({max_out_p} karakter)"
+
+        return ""
 
     def _prepare_chunk_texts(self, chunk_list: List[str]) -> Tuple[str, str, str, int]:
         """Menyiapkan teks chunk, versi softened, user_prompt utama, dan jumlah baris cerita."""

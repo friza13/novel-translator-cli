@@ -384,15 +384,23 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False,
                 extracted_merged_title = raw_extracted
 
         lines = parser.sanitize_translated_lines(out)
+        if using_merged_title and lines and re.match(r'^\*{0,2}Judul\s+Bab\s*:', lines[0], re.IGNORECASE):
+            lines = lines[1:]
         translated_paras.extend(lines)
         log(f"   [Chunk {c_idx}/{len(chunks)}] Selesai via {tier_info} dalam {elapsed:.1f}s ({len(lines)} paragraf)")
         if engine.rpm <= 0:
             time.sleep(0.2)
 
-    # Ambang batas kelolosan: jika bab sangat pendek (< 10 paragraf), cukup minimal 1 paragraf
+    # Ambang batas kelolosan: cek terpotong, duplikasi, clumping, atau bocoran marker
     min_expected = min(len(paras), max(1, int(len(paras) * 0.40)))
-    if failed or len(translated_paras) < min_expected:
-        log(f"[WARN]  Bab {ch_id} gagal atau terpotong ({len(translated_paras)}/{len(paras)} paragraf). Tidak disimpan ke cache.")
+    max_expected = max(len(paras) + 20, int(len(paras) * 1.50))
+    max_src_p = max((len(p) for p in paras), default=0)
+    max_tl_p = max((len(p) for p in translated_paras), default=0) if translated_paras else 0
+    leaked_marker = any("JUDUL_BAB" in p for p in translated_paras)
+
+    if (failed or len(translated_paras) < min_expected or len(translated_paras) > max_expected
+            or leaked_marker or max_tl_p > max(2500, max_src_p * 4)):
+        log(f"[WARN]  Bab {ch_id} gagal atau anomali ({len(translated_paras)}/{len(paras)} paragraf, max_p={max_tl_p}, marker={leaked_marker}). Tidak disimpan ke cache.")
         return ch_id, raw_title, [], False
 
     id_title = raw_title
