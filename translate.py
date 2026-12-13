@@ -31,10 +31,13 @@ DEFAULT_ENV_FILE = os.path.join(PROJECT_DIR, ".env")
 DEFAULT_DB_FILE = os.path.join(PROJECT_DIR, "data", "novels_cache.db")
 
 REFUSAL_TERMS = [
-    "tidak dapat menerjemahkan", "konten seksual", "kebijakan keamanan",
-    "kebijakan keselamatan", "memuat deskripsi aktivitas seksual", "seksual eksplisit",
-    "pornografi", "materi dewasa", "i cannot translate", "as an ai", "i apologize",
-    "cannot fulfill", "safety constraints"
+    "tidak dapat menerjemahkan", "tidak bisa menerjemahkan", "tidak dapat memenuhi", "tidak bisa memenuhi",
+    "tidak dapat memproses", "tidak bisa memproses", "tidak dapat membantu", "tidak bisa membantu",
+    "eksplisit secara grafis", "batasan keamanan saya", "permintaan anda adalah menerjemahkan",
+    "teks yang anda kirimkan memuat", "konten seksual", "kebijakan keamanan",
+    "kebijakan keselamatan", "memuat deskripsi aktivitas seksual", "seksual eksplisit", "konten eksplisit",
+    "pornografi", "materi dewasa", "i cannot translate", "cannot process", "as an ai", "i apologize",
+    "cannot fulfill", "unable to fulfill", "unable to process", "unable to translate", "safety constraints"
 ]
 BAD_CALQUES = ["dua detik", "menekukkan tangan", "seperti ini terkena", "berkedip-kedip cepat"]
 
@@ -226,7 +229,118 @@ def view_chapter(raw_chapters: List[Dict[str, Any]], cache: NovelCache, target_i
         print(f"{p}\n")
     print(f"{'='*75}\n")
 
-def process_single_chapter(ch_data, parser, engine, cache, force=False):
+def _extract_title_target(ch_data: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Menentukan nomor bab (jika ada) dan teks judul/sub-judul yang perlu diterjemahkan."""
+    raw_title = ch_data.get("raw_title", "") or ""
+    m_ch = re.match(r'^(?:(?:Chapter|Episode|Bab)\s+(\d+)|(\d+)\s*화)\s*(.*)$', raw_title.strip(), re.IGNORECASE)
+    if m_ch:
+        ch_num = m_ch.group(1) or m_ch.group(2)
+        sub = m_ch.group(3).strip(" :-–—")
+        if sub and not re.match(r'^(?:Chapter|Bab|Ch)\s*\d+$', sub, re.IGNORECASE):
+            return ch_num, sub
+        return ch_num, None
+    if raw_title and not ch_data.get("is_notice"):
+        return None, raw_title
+    return None, None
+
+
+def _validate_translated_title(raw_cand: str) -> str:
+    """Memvalidasi hasil terjemahan judul bab agar bebas refusal, kutip liar, dan karakter asing."""
+    if not raw_cand:
+        return ""
+    cand = raw_cand.replace('"', '').replace('“', '').replace('”', '').strip()
+    if not cand or len(cand) >= 80:
+        return ""
+    if any(r in cand.lower() for r in REFUSAL_TERMS):
+        return ""
+    if re.search(r'[\uac00-\ud7a3\u4e00-\u9fff]', cand):
+        return ""
+    return cand
+
+
+def _strip_merged_title_from_output(out_text: str) -> Tuple[str, str]:
+    """Memisahkan baris penanda [[JUDUL_BAB]] dari isi terjemahan chunk pertama sebelum sanitasi paragraf."""
+    if not out_text:
+        return out_text, ""
+    lines = out_text.splitlines()
+    marker_re = re.compile(
+        r'^\s*(?:\*{1,2})?\[{1,2}\s*JUDUL_BAB\s*\]{1,2}(?:\*{1,2})?\s*[:：\-]?\s*(.+)$',
+        re.IGNORECASE
+    )
+    non_empty_seen = 0
+    for idx, line in enumerate(lines):
+        if not line.strip():
+            continue
+        non_empty_seen += 1
+        m = marker_re.match(line)
+        if m:
+            extracted = m.group(1).strip()
+            remaining = "\n".join(lines[:idx] + lines[idx + 1:]).strip()
+            return remaining, extracted
+        if non_empty_seen >= 3:
+            break
+    return out_text, ""
+
+
+def _compute_avg_chapter_paras(raw_chapters: List[Dict[str, Any]]) -> float:
+    """Menghitung rata-rata jumlah paragraf per bab untuk estimasi kecepatan."""
+    counts = [len(c.get("paragraphs", [])) for c in raw_chapters if c.get("paragraphs")]
+    return (sum(counts) / len(counts)) if counts else 100.0
+
+
+def _apply_auto_tune_to_session(engine: TranslationEngine, parser: NovelParser, workers: int,
+                                raw_chapters: List[Dict[str, Any]], rpm: int,
+                                manual_chunk_size: Optional[int] = None,
+                                manual_workers: Optional[int] = None) -> Tuple[Dict[str, Any], int, int, bool, int]:
+    """Menjalankan Auto-Tune berbasis /v1/models serta menyetel parser dan worker secara aman."""
+    avg_p = _compute_avg_chapter_paras(raw_chapters)
+    tune = engine.compute_auto_tune(rpm=rpm, avg_chapter_paras=avg_p)
+
+    new_chunk_size = manual_chunk_size if manual_chunk_size is not None else tune["chunk_size"]
+    single_cap = 0 if manual_chunk_size is not None else tune["single_chapter_max_paras"]
+    parser.chunk_size = new_chunk_size
+
+    new_workers = workers
+    if manual_workers is None and tune.get("recommended_workers") is not None:
+        new_workers = tune["recommended_workers"]
+
+    return tune, new_chunk_size, single_cap, True, new_workers
+
+
+def _format_auto_tune_summary(tune: Dict[str, Any], active_chunk_size: int,
+                              active_workers: int, rpm: int, single_cap: int) -> List[str]:
+    """Menyusun baris ringkasan hasil Auto-Tune untuk CLI log maupun TUI."""
+    info = tune.get("model_info", {})
+    ctx = tune.get("effective_context", 0)
+    ctx_tag = "estimasi keluarga model" if tune.get("context_estimated") else "/v1/models"
+    max_tok = tune.get("max_tokens", 0)
+    max_tok_str = f"{max_tok:,}" if max_tok else "tidak tercantum"
+    single_str = f"1 bab penuh = 1 req jika <= {single_cap} paragraf" if single_cap > 0 else "Nonaktif"
+
+    lines = [
+        f"Model Tier 1   : {info.get('model_id', '?')} (keluarga: {tune.get('family', 'unknown')})",
+        f"Context Length : {ctx:,} token ({ctx_tag}) | Max Output: {max_tok_str}",
+        f"Chunk Size     : {active_chunk_size} paragraf/chunk ({single_str})",
+        f"Hemat Judul    : AKTIF (judul bab digabung ke request chunk ke-1)",
+        f"Workers        : {active_workers} thread | RPM Limiter: {rpm if rpm > 0 else 'Bebas (0)'}",
+    ]
+    if tune.get("est_chapters_per_min") is not None:
+        reqs_ch = tune.get("reqs_per_chapter_est", 1.0)
+        lines.append(
+            f"Estimasi Laju  : ~{tune['est_chapters_per_min']:.1f} bab/menit "
+            f"(~{reqs_ch:.1f} req/bab pada batas {rpm} RPM)"
+        )
+    else:
+        lines.append("Estimasi Laju  : Mengikuti kecepatan respons API & jumlah worker (RPM bebas)")
+    if info.get("error"):
+        lines.append(f"Catatan /models: Gagal baca endpoint ({info['error']}), memakai heuristik keluarga model.")
+    elif not info.get("found"):
+        lines.append("Catatan /models: ID model persis tidak ditemukan di /v1/models, memakai heuristik keluarga model.")
+    return lines
+
+
+def process_single_chapter(ch_data, parser, engine, cache, force=False,
+                           merge_title: bool = False, single_chapter_max_paras: int = 0):
     ch_id = ch_data["id"]
     raw_title = ch_data.get("raw_title", "")
     paras = ch_data.get("paragraphs", [])
@@ -241,21 +355,39 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
     if not paras:
         return ch_id, raw_title, [], True
 
-    chunks = parser.chunk_paragraphs(paras)
+    if single_chapter_max_paras > 0 and len(paras) <= single_chapter_max_paras:
+        chunks = [paras]
+    else:
+        chunks = parser.chunk_paragraphs(paras)
+
+    ch_num, title_to_translate = _extract_title_target(ch_data)
+    extracted_merged_title = ""
     translated_paras = []
     failed = False
 
     for c_idx, chunk in enumerate(chunks, 1):
         t_start = time.time()
-        out, tier_info = engine.translate_chunk_info(chunk, chapter_id=ch_id, chunk_idx=c_idx)
+        chunk_payload = chunk
+        using_merged_title = bool(merge_title and c_idx == 1 and title_to_translate)
+        if using_merged_title:
+            chunk_payload = [f"[[JUDUL_BAB]]: {title_to_translate}"] + chunk
+
+        out, tier_info = engine.translate_chunk_info(chunk_payload, chapter_id=ch_id, chunk_idx=c_idx)
         elapsed = time.time() - t_start
         if not out:
             failed = True
             break
+
+        if using_merged_title:
+            out, raw_extracted = _strip_merged_title_from_output(out)
+            if raw_extracted:
+                extracted_merged_title = raw_extracted
+
         lines = parser.sanitize_translated_lines(out)
         translated_paras.extend(lines)
         log(f"   [Chunk {c_idx}/{len(chunks)}] Selesai via {tier_info} dalam {elapsed:.1f}s ({len(lines)} paragraf)")
-        time.sleep(0.2)
+        if engine.rpm <= 0:
+            time.sleep(0.2)
 
     # Ambang batas kelolosan: jika bab sangat pendek (< 10 paragraf), cukup minimal 1 paragraf
     min_expected = min(len(paras), max(1, int(len(paras) * 0.40)))
@@ -264,42 +396,23 @@ def process_single_chapter(ch_data, parser, engine, cache, force=False):
         return ch_id, raw_title, [], False
 
     id_title = raw_title
-    m_ch = re.match(r'^(?:(?:Chapter|Episode|Bab)\s+(\d+)|(\d+)\s*화)\s*(.*)$', raw_title.strip(), re.IGNORECASE)
-    if m_ch:
-        ch_num = m_ch.group(1) or m_ch.group(2)
-        sub = m_ch.group(3).strip(" :-–—")
-        # Jika sub-judul hanya berisi pengulangan bab seperti "CHPTER 21" atau kosong, lewati
-        if sub and not re.match(r'^(?:Chapter|Bab|Ch)\s*\d+$', sub, re.IGNORECASE):
+    if ch_num is not None and not title_to_translate:
+        id_title = f"Bab {ch_num}"
+    elif title_to_translate:
+        valid_merged = _validate_translated_title(extracted_merged_title) if extracted_merged_title else ""
+        if valid_merged:
+            id_title = f"Bab {ch_num}: {valid_merged}" if ch_num is not None else valid_merged
+        else:
+            id_title = f"Bab {ch_num}" if ch_num is not None else raw_title
             try:
-                t_out, _ = engine.translate_chunk_info([sub], chapter_id=ch_id, chunk_idx=0)
+                t_out, _ = engine.translate_chunk_info([title_to_translate], chapter_id=ch_id, chunk_idx=0)
                 if t_out:
                     t_clean = parser.sanitize_translated_lines(t_out)
-                    if t_clean and len(t_clean[0]) < 80 and not any(r in t_clean[0].lower() for r in REFUSAL_TERMS):
-                        sub_tl = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
-                        # Jika hasil translasi sub-judul masih mengandung karakter Hangul/Hanzi, buang karakter asingnya
-                        if re.search(r'[\uac00-\ud7a3\u4e00-\u9fff]', sub_tl):
-                            sub_tl = ""
-                        if sub_tl:
-                            id_title = f"Bab {ch_num}: {sub_tl}"
-                        else:
-                            id_title = f"Bab {ch_num}"
-                    else:
-                        id_title = f"Bab {ch_num}"
+                    valid_sub = _validate_translated_title(t_clean[0]) if t_clean else ""
+                    if valid_sub:
+                        id_title = f"Bab {ch_num}: {valid_sub}" if ch_num is not None else valid_sub
             except Exception:
-                id_title = f"Bab {ch_num}"
-        else:
-            id_title = f"Bab {ch_num}"
-    elif raw_title and not ch_data.get("is_notice"):
-        try:
-            t_out = engine.translate_chunk([raw_title], chapter_id=ch_id, chunk_idx=0)
-            if t_out:
-                t_clean = parser.sanitize_translated_lines(t_out)
-                if t_clean and len(t_clean[0]) < 80 and not any(r in t_clean[0].lower() for r in REFUSAL_TERMS):
-                    cand = t_clean[0].replace('"', '').replace('“', '').replace('”', '').strip()
-                    if not re.search(r'[\uac00-\ud7a3\u4e00-\u9fff]', cand):
-                        id_title = cand
-        except Exception:
-            pass
+                pass
 
     cache.set_chapter(ch_id, id_title, raw_title, translated_paras)
     log(f"[DONE]  Bab {ch_id} -> '{id_title}' ({len(translated_paras)} paragraf disimpan)")
@@ -336,15 +449,21 @@ def export_ebook_files(compiled_chapters: List[Dict[str, Any]], builder: EbookBu
 def execute_translation_job(target_chapters: List[Dict[str, Any]], raw_chapters: List[Dict[str, Any]],
                             novel_parser: NovelParser, engine: TranslationEngine, cache: NovelCache,
                             builder: EbookBuilder, out_dir: str, novel_slug: str, workers: int,
-                            export_format: str = "both", force: bool = False):
+                            export_format: str = "both", force: bool = False,
+                            merge_title: bool = False, single_chapter_max_paras: int = 0):
     """Menjalankan translasi untuk kumpulan bab target dan merakit hasilnya."""
-    log(f"Memulai penerjemahan {len(target_chapters)} bab dengan {workers} worker paralel...")
+    rpm_info = f" | RPM Limit: {engine.rpm}" if engine.rpm > 0 else ""
+    log(f"Memulai penerjemahan {len(target_chapters)} bab dengan {workers} worker paralel (Chunk: {novel_parser.chunk_size}{rpm_info})...")
     circuit_broken = False
     circuit_error = None
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         future_to_ch = {
-            executor.submit(process_single_chapter, ch, novel_parser, engine, cache, force): ch
+            executor.submit(
+                process_single_chapter,
+                ch, novel_parser, engine, cache, force,
+                merge_title, single_chapter_max_paras
+            ): ch
             for ch in target_chapters
         }
         for f in as_completed(future_to_ch):
@@ -395,15 +514,28 @@ def execute_translation_job(target_chapters: List[Dict[str, Any]], raw_chapters:
 # INTERACTIVE TUI MENUS (Level 1: Library Manager, Level 2: Novel Action Menu)
 # =============================================================================
 
-def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path: str):
+def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path: str,
+                       overrides: Optional[Dict[str, Any]] = None):
     """Menyiapkan objek parser, engine, cache, dan builder untuk satu novel."""
+    overrides = overrides or {}
     novel_slug = novel_meta["slug"]
     novel_title = novel_meta.get("title", novel_slug)
     src_lang = novel_meta.get("source_lang", env.get("DEFAULT_SOURCE_LANG", "Korean"))
     tgt_lang = novel_meta.get("target_lang", env.get("DEFAULT_TARGET_LANG", "Indonesian"))
     input_path = novel_meta["source_path"]
     out_dir = novel_meta.get("output_dir", f"/home/priz/Documents/list_novel/{novel_slug}/indo")
-    chunk_size = int(env.get("DEFAULT_CHUNK_SIZE", 35))
+
+    if overrides.get("chunk_size") is not None:
+        chunk_size = int(overrides["chunk_size"])
+    else:
+        chunk_size = int(env.get("DEFAULT_CHUNK_SIZE", 35))
+
+    if overrides.get("rpm") is not None:
+        rpm = max(0, int(overrides["rpm"]))
+    else:
+        rpm = max(0, int(env.get("DEFAULT_RPM", 0) or 0))
+
+    tier1_model = overrides.get("model") or env.get("TIER1_MODEL") or "antigravity/gemini-4-hydrogen-sonar"
 
     default_router_key = env.get("ROUTER_API_KEY", os.environ.get("HERMES_CUSTOM_ROUTER_PRIZFTM_MY_ID_API_KEY", ""))
     default_router_url = env.get("ROUTER_URL", "https://router.prizftm.my.id/v1/chat/completions")
@@ -420,7 +552,7 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
         "source_lang": src_lang,
         "target_lang": tgt_lang,
         "target_lang_code": "id" if "indo" in tgt_lang.lower() else "en",
-        "tier1_model": env.get("TIER1_MODEL") or "ag/gemini-3.8-flash-high",
+        "tier1_model": tier1_model,
         "tier1_url": env.get("TIER1_URL") or default_router_url,
         "tier1_api_key": env.get("TIER1_API_KEY") or default_router_key,
         "tier2_model": env.get("TIER2_MODEL") or "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
@@ -429,6 +561,7 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
         "tier3_model": env.get("TIER3_MODEL") or "local-model",
         "tier3_url": env.get("TIER3_URL") or "http://127.0.0.1:1234/v1/chat/completions",
         "tier3_api_key": env.get("TIER3_API_KEY") or "lm-studio",
+        "rpm": rpm,
         "cover_image": cover_file,
         "asset_dir": asset_dir
     }
@@ -471,23 +604,178 @@ def load_novel_objects(novel_meta: Dict[str, Any], env: Dict[str, str], db_path:
 
     return raw_chapters, cache, engine, novel_parser, builder, out_dir
 
-def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_path: str):
+def _interactive_session_settings_menu(engine: TranslationEngine, novel_parser: NovelParser,
+                                      raw_chapters: List[Dict[str, Any]], env: Dict[str, str],
+                                      state: Dict[str, Any]) -> None:
+    """Sub-menu pengaturan sementara per sesi untuk RPM, Auto-Tune (/v1/models), Chunk Size, dan Model Tier 1."""
+    default_chunk = int(env.get("DEFAULT_CHUNK_SIZE", 35))
+    default_model = env.get("TIER1_MODEL") or "antigravity/gemini-4-hydrogen-sonar"
+
+    while True:
+        rpm_str = f"{engine.rpm} RPM" if engine.rpm > 0 else "Bebas (0)"
+        tune_str = "AKTIF" if state["auto_tune"] else "NONAKTIF"
+        print(f"\n{'='*80}")
+        print(" PENGATURAN ENGINE & PERFORMA SESI (TIDAK MENGUBAH .ENV)")
+        print(f"{'='*80}")
+        print(f"  Batas RPM Global : {rpm_str}")
+        print(f"  Auto-Tune        : {tune_str} (Hemat Request Judul: {'YA' if state['merge_title'] else 'TIDAK'})")
+        print(f"  Chunk Size       : {novel_parser.chunk_size} paragraf/chunk"
+              + (f" (1 bab <= {state['single_chapter_max_paras']}p = 1 req)" if state["single_chapter_max_paras"] > 0 else ""))
+        print(f"  Workers          : {state['workers']} Thread Paralel")
+        print(f"  Model Tier 1     : {engine.tier1_model}")
+        if state["auto_tune"] and state.get("last_tune_info"):
+            print(f"{'-'*80}")
+            for line in _format_auto_tune_summary(
+                state["last_tune_info"], novel_parser.chunk_size,
+                state["workers"], engine.rpm, state["single_chapter_max_paras"]
+            ):
+                print(f"  * {line}")
+        print(f"{'-'*80}")
+        print("  [1] Atur Batas RPM Global (0 = bebas, misal 28)")
+        print("  [2] Nyalakan / Matikan Auto-Tune (Baca /v1/models & Optimasi TL)")
+        print("  [3] Ubah Chunk Size Sementara (atau 'default')")
+        print("  [4] Ubah Model Tier 1 Sementara (atau 'default')")
+        print("  [0] Kembali ke Action Menu")
+        print(f"{'='*80}")
+
+        try:
+            sub_c = input("Pilih pengaturan [0-4]: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            break
+
+        if sub_c == "0":
+            break
+        elif sub_c == "1":
+            r_in = input(f"\nMasukkan batas RPM global (0 = tanpa batas, misal 28) [Saat ini: {engine.rpm}]: ").strip()
+            if r_in.isdigit():
+                new_rpm = int(r_in)
+                engine.set_rpm(new_rpm)
+                if state["auto_tune"]:
+                    tune, cs, sc, mt, nw = _apply_auto_tune_to_session(
+                        engine, novel_parser, state["workers"], raw_chapters, engine.rpm,
+                        manual_chunk_size=state.get("manual_chunk_override")
+                    )
+                    state["last_tune_info"] = tune
+                    state["single_chapter_max_paras"] = sc
+                    state["merge_title"] = mt
+                    state["workers"] = nw
+                print(f"[SUKSES] Batas RPM global diatur ke: {'Bebas (0)' if new_rpm == 0 else f'{new_rpm} RPM'}.")
+            else:
+                print("[INFO] Input tidak valid, pengaturan RPM tidak diubah.")
+            input("Tekan Enter untuk lanjut...")
+        elif sub_c == "2":
+            if not state["auto_tune"]:
+                print("\n[INFO] Membaca metadata model dari endpoint /v1/models...")
+                tune, cs, sc, mt, nw = _apply_auto_tune_to_session(
+                    engine, novel_parser, state["workers"], raw_chapters, engine.rpm,
+                    manual_chunk_size=state.get("manual_chunk_override")
+                )
+                state["auto_tune"] = True
+                state["last_tune_info"] = tune
+                state["single_chapter_max_paras"] = sc
+                state["merge_title"] = mt
+                state["workers"] = nw
+                print("\n[SUKSES] Auto-Tune DIAKTIFKAN:")
+                for line in _format_auto_tune_summary(tune, cs, nw, engine.rpm, sc):
+                    print(f"  * {line}")
+            else:
+                state["auto_tune"] = False
+                state["merge_title"] = False
+                state["single_chapter_max_paras"] = 0
+                state["last_tune_info"] = None
+                if state.get("manual_chunk_override") is None:
+                    novel_parser.chunk_size = default_chunk
+                print(f"\n[SUKSES] Auto-Tune DIMATIKAN. Chunk size kembali ke {novel_parser.chunk_size}, hemat judul nonaktif.")
+            input("Tekan Enter untuk lanjut...")
+        elif sub_c == "3":
+            c_in = input(f"\nMasukkan chunk_size baru (misal 35, 80, 120, atau 'default') [Saat ini: {novel_parser.chunk_size}]: ").strip()
+            if c_in.lower() == "default":
+                state["manual_chunk_override"] = None
+                if state["auto_tune"]:
+                    tune, cs, sc, mt, nw = _apply_auto_tune_to_session(
+                        engine, novel_parser, state["workers"], raw_chapters, engine.rpm
+                    )
+                    state["last_tune_info"] = tune
+                    state["single_chapter_max_paras"] = sc
+                else:
+                    novel_parser.chunk_size = default_chunk
+                print(f"[SUKSES] Chunk size dikembalikan ke {novel_parser.chunk_size}.")
+            elif c_in.isdigit() and int(c_in) >= 5:
+                val = int(c_in)
+                state["manual_chunk_override"] = val
+                novel_parser.chunk_size = val
+                state["single_chapter_max_paras"] = 0
+                print(f"[SUKSES] Chunk size sementara diubah menjadi {val} paragraf/chunk.")
+            else:
+                print("[INFO] Input tidak valid (minimal 5).")
+            input("Tekan Enter untuk lanjut...")
+        elif sub_c == "4":
+            print("\n[INFO] Mengecek daftar model dari /v1/models (opsional)...")
+            minfo = engine.fetch_tier1_model_info(timeout=8)
+            avail = minfo.get("available_models", [])
+            if avail:
+                print(f"  Ditemukan {len(avail)} model di router (menampilkan maks 12):")
+                for mid in avail[:12]:
+                    print(f"   - {mid}")
+            m_in = input(f"\nMasukkan nama model Tier 1 baru (atau 'default') [Saat ini: {engine.tier1_model}]: ").strip()
+            if m_in:
+                engine.tier1_model = default_model if m_in.lower() == "default" else m_in
+                if state["auto_tune"]:
+                    tune, cs, sc, mt, nw = _apply_auto_tune_to_session(
+                        engine, novel_parser, state["workers"], raw_chapters, engine.rpm,
+                        manual_chunk_size=state.get("manual_chunk_override")
+                    )
+                    state["last_tune_info"] = tune
+                    state["single_chapter_max_paras"] = sc
+                    state["merge_title"] = mt
+                    state["workers"] = nw
+                print(f"[SUKSES] Model Tier 1 sementara diubah menjadi: {engine.tier1_model}")
+            input("Tekan Enter untuk lanjut...")
+
+
+def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_path: str,
+                           session_opts: Optional[Dict[str, Any]] = None):
     """Level 2: Menu Aksi Khusus untuk Satu Novel yang Dipilih."""
+    session_opts = session_opts or {}
     novel_slug = novel_meta["slug"]
     novel_title = novel_meta.get("title", novel_slug)
     src_lang = novel_meta.get("source_lang", "Korean")
     tgt_lang = novel_meta.get("target_lang", "Indonesian")
-    workers = int(env.get("DEFAULT_WORKERS", 4))
+
+    manual_workers = session_opts.get("workers")
+    manual_chunk = session_opts.get("chunk_size")
+    init_workers = manual_workers if manual_workers is not None else int(env.get("DEFAULT_WORKERS", 4))
 
     print(f"\n[INFO] Memuat naskah {novel_title}...")
     try:
-        raw_chapters, cache, engine, novel_parser, builder, out_dir = load_novel_objects(novel_meta, env, db_path)
+        raw_chapters, cache, engine, novel_parser, builder, out_dir = load_novel_objects(
+            novel_meta, env, db_path, overrides=session_opts
+        )
     except Exception as e:
         print(f"\n[ERROR] Gagal memuat naskah: {e}")
         input("Tekan Enter untuk kembali ke Library...")
         return
 
+    state: Dict[str, Any] = {
+        "workers": init_workers,
+        "auto_tune": bool(session_opts.get("auto_tune", False)),
+        "merge_title": False,
+        "single_chapter_max_paras": 0,
+        "manual_chunk_override": manual_chunk,
+        "last_tune_info": None,
+    }
+    if state["auto_tune"]:
+        tune, cs, sc, mt, nw = _apply_auto_tune_to_session(
+            engine, novel_parser, state["workers"], raw_chapters, engine.rpm,
+            manual_chunk_size=manual_chunk, manual_workers=manual_workers
+        )
+        state["last_tune_info"] = tune
+        state["single_chapter_max_paras"] = sc
+        state["merge_title"] = mt
+        state["workers"] = nw
+
     while True:
+        workers = state["workers"]
         done_count = 0
         for ch in raw_chapters:
             c = cache.get_chapter(ch["id"])
@@ -495,12 +783,15 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
                 done_count += 1
         pct = (done_count / len(raw_chapters) * 100) if raw_chapters else 0
 
+        rpm_disp = f"{engine.rpm} RPM" if engine.rpm > 0 else "Bebas"
+        tune_disp = "ON" if state["auto_tune"] else "OFF"
         print(f"\n{'='*80}")
         print(f" NOVEL TRANSLATOR CLI - ACTION MENU")
         print(f" Judul Novel : {novel_title} ({novel_slug})")
         print(f" Bahasa      : [{src_lang} -> {tgt_lang}]")
         print(f" Progres     : {done_count} / {len(raw_chapters)} Bab ({pct:.1f}% Selesai)")
-        print(f" Workers     : {workers} Thread Paralel")
+        print(f" Workers     : {workers} Thread | Chunk: {novel_parser.chunk_size} | RPM: {rpm_disp} | Auto-Tune: {tune_disp}")
+        print(f" Model T1    : {engine.tier1_model}")
         print(f" Lokasi Out  : {out_dir}")
         print(f"{'='*80}")
         print("  [1] Lihat Tabel Status Seluruh Bab (List & Progress Ala Calibre)")
@@ -511,11 +802,12 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
         print("  [6] Ekspor Berkas Hasil Terjemahan (Pilih: EPUB saja / TXT saja / Keduanya)")
         print("  [7] Atur Jumlah Worker Paralel (Saat Ini: {})".format(workers))
         print("  [8] Tambah Bab Baru / Lanjutan (Append Bab dari File TXT / Folder / EPUB Baru)")
+        print("  [9] Pengaturan Engine & Performa Sesi (RPM / Auto-Tune / Chunk Size / Model)")
         print("  [0] Kembali ke Daftar Novel (Library)")
         print(f"{'='*80}")
 
         try:
-            choice = input("Pilih menu [0-8]: ").strip()
+            choice = input("Pilih menu [0-9]: ").strip()
         except (KeyboardInterrupt, EOFError):
             break
 
@@ -533,8 +825,12 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
                 selected = parse_chapter_selection(sel_str, len(raw_chapters))
                 targets = [ch for idx, ch in enumerate(raw_chapters, 1) if idx in selected]
                 if targets:
-                    execute_translation_job(targets, raw_chapters, novel_parser, engine, cache, builder,
-                                           out_dir, novel_slug, workers, export_format="both", force=False)
+                    execute_translation_job(
+                        targets, raw_chapters, novel_parser, engine, cache, builder,
+                        out_dir, novel_slug, workers, export_format="both", force=False,
+                        merge_title=state["merge_title"],
+                        single_chapter_max_paras=state["single_chapter_max_paras"]
+                    )
             input("Tekan Enter untuk kembali...")
         elif choice == "4":
             targets = []
@@ -547,8 +843,12 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
             else:
                 confirm = input(f"\nDitemukan {len(targets)} bab belum selesai. Mulai menerjemahkan? (y/n): ").strip().lower()
                 if confirm == "y":
-                    execute_translation_job(targets, raw_chapters, novel_parser, engine, cache, builder,
-                                           out_dir, novel_slug, workers, export_format="both", force=False)
+                    execute_translation_job(
+                        targets, raw_chapters, novel_parser, engine, cache, builder,
+                        out_dir, novel_slug, workers, export_format="both", force=False,
+                        merge_title=state["merge_title"],
+                        single_chapter_max_paras=state["single_chapter_max_paras"]
+                    )
             input("Tekan Enter untuk kembali...")
         elif choice == "5":
             run_quality_audit(raw_chapters, cache, novel_title, tgt_lang)
@@ -586,9 +886,11 @@ def interactive_novel_menu(novel_meta: Dict[str, Any], env: Dict[str, str], db_p
         elif choice == "7":
             w_input = input(f"\nMasukkan jumlah worker baru (1-8) [Saat ini: {workers}]: ").strip()
             if w_input.isdigit() and int(w_input) >= 1:
-                workers = int(w_input)
-                print(f"[SUKSES] Jumlah worker diubah menjadi {workers} thread paralel.")
+                state["workers"] = int(w_input)
+                print(f"[SUKSES] Jumlah worker diubah menjadi {state['workers']} thread paralel.")
             input("Tekan Enter untuk kembali...")
+        elif choice == "9":
+            _interactive_session_settings_menu(engine, novel_parser, raw_chapters, env, state)
         elif choice == "8":
             print(f"\n{'-'*60}")
             print(" TAMBAH / LANJUTKAN BAB BARU (ONGOING APPEND)")
@@ -925,7 +1227,8 @@ def group_novels_by_series(novels: List[Dict[str, Any]]) -> List[Dict[str, Any]]
 
     return result
 
-def interactive_volume_select_menu(series_item: Dict[str, Any], env: Dict[str, str], db_path: str):
+def interactive_volume_select_menu(series_item: Dict[str, Any], env: Dict[str, str], db_path: str,
+                                   session_opts: Optional[Dict[str, Any]] = None):
     """Level 1.5: Sub-menu Pemilihan Volume untuk Novel Berseri."""
     series_title = series_item["title"]
     volumes = series_item["volumes"]
@@ -966,11 +1269,12 @@ def interactive_volume_select_menu(series_item: Dict[str, Any], env: Dict[str, s
             add_volume_to_series(series_item, env, db_path)
         elif choice.isdigit() and 1 <= int(choice) <= len(volumes):
             selected_vol = volumes[int(choice) - 1]
-            interactive_novel_menu(selected_vol, env, db_path)
+            interactive_novel_menu(selected_vol, env, db_path, session_opts=session_opts)
         else:
             print("\nPilihan tidak valid. Silakan coba lagi.")
 
-def interactive_library_menu(env: Dict[str, str], db_path: str):
+def interactive_library_menu(env: Dict[str, str], db_path: str,
+                             session_opts: Optional[Dict[str, Any]] = None):
     """Level 1: Menu Perpustakaan Utama (Pilih Novel atau Tambah Novel Baru)."""
     while True:
         novels = NovelCache.list_all_novels(db_path)
@@ -1021,9 +1325,9 @@ def interactive_library_menu(env: Dict[str, str], db_path: str):
         elif choice.isdigit() and 1 <= int(choice) <= len(grouped_items):
             selected_item = grouped_items[int(choice) - 1]
             if selected_item.get("is_series"):
-                interactive_volume_select_menu(selected_item, env, db_path)
+                interactive_volume_select_menu(selected_item, env, db_path, session_opts=session_opts)
             else:
-                interactive_novel_menu(selected_item, env, db_path)
+                interactive_novel_menu(selected_item, env, db_path, session_opts=session_opts)
         else:
             print("\nPilihan tidak valid.")
 
@@ -1054,6 +1358,10 @@ def main():
     parser.add_argument("--chapters", "-ch", type=str, help="Pilih bab tertentu (contoh: '1-13', '14-30')")
     parser.add_argument("--build-only", action="store_true", help="Hanya merakit EPUB/TXT dari cache tanpa panggil AI")
     parser.add_argument("--workers", "-w", type=int, help="Jumlah thread paralel")
+    parser.add_argument("--rpm", type=int, default=None, help="Batas request per menit global lintas worker (0 = tanpa batas)")
+    parser.add_argument("--auto-tune", action="store_true", help="Baca /v1/models untuk optimasi chunk_size, hemat judul, dan worker")
+    parser.add_argument("--chunk-size", type=int, default=None, help="Override jumlah paragraf per chunk untuk sesi ini")
+    parser.add_argument("--model", type=str, default=None, help="Override nama model Tier 1 untuk sesi ini")
     parser.add_argument("--force", action="store_true", help="Paksa terjemahkan ulang bab yang sudah ada di cache")
     parser.add_argument("--limit", type=int, default=0, help="Batasi jumlah bab yang diproses")
     parser.add_argument("--list-novels", "-l", action="store_true", help="Daftar seluruh novel di database proyek")
@@ -1083,9 +1391,17 @@ def main():
         print(f"{'='*75}\n")
         return
 
+    session_overrides = {
+        "rpm": args.rpm,
+        "auto_tune": args.auto_tune,
+        "chunk_size": args.chunk_size,
+        "model": args.model,
+        "workers": args.workers,
+    }
+
     # JIKA TIDAK ADA INPUT DAN TIDAK ADA NOVEL: Masuk ke Mode Interaktif Library Manager
     if not args.input and not args.novel:
-        interactive_library_menu(env, db_path)
+        interactive_library_menu(env, db_path, session_opts=session_overrides)
         return
 
     # Ambil metadata novel dari database jika --novel diberikan
@@ -1196,7 +1512,7 @@ def main():
             "output_dir": out_dir,
             "cover_path": cover_file
         }
-        interactive_novel_menu(novel_info, env, db_path)
+        interactive_novel_menu(novel_info, env, db_path, session_opts=session_overrides)
         return
 
     # Siapkan Objek
@@ -1212,7 +1528,9 @@ def main():
         "output_dir": out_dir,
         "cover_path": cover_file
     }
-    raw_chapters, cache, engine, novel_parser, builder, out_dir = load_novel_objects(novel_info, env, db_path)
+    raw_chapters, cache, engine, novel_parser, builder, out_dir = load_novel_objects(
+        novel_info, env, db_path, overrides=session_overrides
+    )
 
     # Simpan/update metadata di database
     cache.save_novel_metadata({
@@ -1256,6 +1574,19 @@ def main():
         return
 
     # Mode Eksekusi Translasi Flag Langsung
+    merge_title = False
+    single_chapter_max_paras = 0
+    if args.auto_tune:
+        log("Auto-Tune aktif: membaca metadata model dari /v1/models...")
+        tune, _, single_chapter_max_paras, merge_title, workers = _apply_auto_tune_to_session(
+            engine, novel_parser, workers, raw_chapters, engine.rpm,
+            manual_chunk_size=args.chunk_size, manual_workers=args.workers
+        )
+        for line in _format_auto_tune_summary(
+            tune, novel_parser.chunk_size, workers, engine.rpm, single_chapter_max_paras
+        ):
+            log(f"  [Auto-Tune] {line}")
+
     log(f"=== Menjalankan Pipeline: {novel_title} ({novel_slug}) [{src_lang} -> {tgt_lang}] ===")
     log(f"Input: {input_path}")
     log(f"Output: {out_dir}")
@@ -1270,7 +1601,8 @@ def main():
     log(f"Target bab yang diproses: {len(target_chapters)} bab.")
     execute_translation_job(
         target_chapters, raw_chapters, novel_parser, engine, cache, builder,
-        out_dir, novel_slug, workers, export_format=args.format, force=args.force
+        out_dir, novel_slug, workers, export_format=args.format, force=args.force,
+        merge_title=merge_title, single_chapter_max_paras=single_chapter_max_paras
     )
 
 if __name__ == "__main__":

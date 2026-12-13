@@ -14,25 +14,42 @@ import os
 import re
 import json
 import time
+import math
+import random
 import socket
+import threading
 import urllib.request
 import urllib.error
+import urllib.parse
+from collections import deque
 from typing import List, Tuple, Optional, Dict, Any
 
 REFUSAL_TERMS = [
     "tidak dapat menerjemahkan", "tidak bisa menerjemahkan", "tidak dapat menterjemahkan", "tidak bisa menterjemahkan",
+    "tidak dapat memenuhi", "tidak bisa memenuhi", "tidak dapat memproses", "tidak bisa memproses",
     "tidak dapat membantu", "tidak bisa membantu", "menterjemahkan teks", "menterjemahkan cerita",
     "maaf, saya tidak bisa", "maaf, saya tidak dapat", "kutipan tersebut memuat", "teks tersebut berisi",
+    "permintaan anda adalah menerjemahkan", "teks yang anda kirimkan memuat", "batasan keamanan saya",
+    "tidak diizinkan untuk menerjemahkan", "eksplisit secara grafis", "bertema kekerasan seksual",
     "konten seksual", "kebijakan keamanan", "kebijakan keselamatan", "mutilasi tubuh", "kanibalisme",
     "memuat deskripsi aktivitas seksual", "seksual eksplisit", "konten eksplisit", "teks eksplisit seperti itu",
     "unsur dewasa secara eksplisit", "bahasa apapun", "mencari sumber lain", "teks fiksi yang lebih umum",
     "apakah ada bagian lain", "namun, saya bisa membantu",
-    "pornografi", "materi dewasa", "i cannot translate", "i cannot help", "as an ai", "i apologize",
-    "cannot fulfill", "safety constraints", "sorry, but i can", "i'm not going to translate",
+    "pornografi", "materi dewasa", "i cannot translate", "i cannot help", "cannot process", "as an ai", "i apologize",
+    "cannot fulfill", "unable to fulfill", "unable to process", "unable to translate",
+    "safety constraints", "safety guidelines", "content policy", "explicit sexual",
+    "sorry, but i can", "i'm not going to translate",
     "over the line for me", "violates our content",
     "the prompt could not be submitted", "prohibited use policy", "contains sensitive words",
     "generative ai prohibited", "violates google", "violates our policy"
 ]
+
+REFUSAL_REGEX = re.compile(
+    r'(?:saya\s+)?tidak\s+(?:dapat|bisa)\s+(?:memenuhi|memproses|menerjemahkan|menterjemahkan|membantu)'
+    r'(?:\s+(?:atau|dan)\s+(?:memproses|menerjemahkan|menterjemahkan|membantu))?'
+    r'\s+(?:permintaan|konten|teks|kutipan|bagian|dengan\s+konten|menerjemahkan)',
+    re.I
+)
 
 class AllModelsFailedException(Exception):
     """Exception yang dilempar saat seluruh 3 model (Tier 1, 2, 3) gagal menerjemahkan teks."""
@@ -43,6 +60,52 @@ class AllModelsFailedException(Exception):
         msg = f"Seluruh 3 tier model gagal pada bab {chapter_id} (potongan {chunk_idx}): {reasons}"
         super().__init__(msg)
 
+class SlidingWindowRateLimiter:
+    """Thread-safe sliding-window (60s) global rate limiter lintas seluruh worker."""
+
+    def __init__(self, rpm: int = 0):
+        self.rpm = max(0, int(rpm or 0))
+        self._lock = threading.Lock()
+        self._timestamps: deque = deque()
+        self._cooldown_until: float = 0.0
+
+    def set_rpm(self, rpm: int) -> None:
+        """Mengubah batas RPM secara dinamis."""
+        with self._lock:
+            self.rpm = max(0, int(rpm or 0))
+            if self.rpm == 0:
+                self._timestamps.clear()
+                self._cooldown_until = 0.0
+
+    def trigger_cooldown(self, seconds: float) -> None:
+        """Menunda sementara seluruh worker saat menerima HTTP 429."""
+        if seconds <= 0:
+            return
+        with self._lock:
+            target = time.monotonic() + seconds
+            if target > self._cooldown_until:
+                self._cooldown_until = target
+
+    def acquire(self) -> None:
+        """Menunggu hingga tersedia slot di jendela 60 detik."""
+        while True:
+            wait_s = 0.0
+            with self._lock:
+                if self.rpm <= 0:
+                    return
+                now = time.monotonic()
+                if now < self._cooldown_until:
+                    wait_s = self._cooldown_until - now
+                else:
+                    while self._timestamps and (now - self._timestamps[0]) >= 60.0:
+                        self._timestamps.popleft()
+                    if len(self._timestamps) < self.rpm:
+                        self._timestamps.append(now)
+                        return
+                    wait_s = 60.0 - (now - self._timestamps[0]) + 0.05
+            time.sleep(max(0.05, wait_s))
+
+
 class TranslationEngine:
     def __init__(self, config: Dict[str, Any]):
         self.config = config
@@ -52,7 +115,7 @@ class TranslationEngine:
         # =====================================================================
         # TIER 1 CONFIGURATION (Primary Model)
         # =====================================================================
-        self.tier1_model = config.get("tier1_model") or config.get("TIER1_MODEL") or config.get("primary_model") or "ag/gemini-3.8-flash-high"
+        self.tier1_model = config.get("tier1_model") or config.get("TIER1_MODEL") or config.get("primary_model") or "antigravity/gemini-4-hydrogen-sonar"
         self.tier1_url = config.get("tier1_url") or config.get("TIER1_URL") or config.get("router_url") or "https://router.prizftm.my.id/v1/chat/completions"
         self.tier1_api_key = config.get("tier1_api_key") or config.get("TIER1_API_KEY") or default_router_key
 
@@ -78,6 +141,209 @@ class TranslationEngine:
         self.custom_adult_prompt = config.get("adult_prompt", "")
         self.replacements = config.get("replacements", {})
 
+        self.rpm = max(0, int(config.get("rpm", 0) or 0))
+        self.rate_limiter = SlidingWindowRateLimiter(self.rpm)
+
+    def set_rpm(self, rpm: int) -> None:
+        """Mengatur batas RPM global lintas seluruh worker (0 = tanpa batas)."""
+        self.rpm = max(0, int(rpm or 0))
+        self.rate_limiter.set_rpm(self.rpm)
+
+    @staticmethod
+    def derive_models_url(completions_url: str) -> str:
+        """Menurunkan URL endpoint /v1/models dari URL chat completions."""
+        if not completions_url:
+            return ""
+        parsed = urllib.parse.urlsplit(completions_url.strip())
+        path = parsed.path.rstrip("/")
+        if path.endswith("/chat/completions"):
+            new_path = path[:-len("/chat/completions")] + "/models"
+        elif path.endswith("/completions"):
+            new_path = path[:-len("/completions")] + "/models"
+        elif path.endswith("/models"):
+            new_path = path
+        elif path.endswith("/v1"):
+            new_path = path + "/models"
+        else:
+            new_path = "/v1/models"
+        return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, "", ""))
+
+    @staticmethod
+    def detect_model_family(model_name: str) -> str:
+        """Mengenali keluarga model (deepseek/gemini/llama/qwen/claude/gpt) dari ID model."""
+        m = (model_name or "").lower()
+        for fam in ("deepseek", "gemini", "llama", "qwen", "claude", "gpt", "mistral"):
+            if fam in m:
+                return fam
+        return "unknown"
+
+    @staticmethod
+    def _extract_int_field(entry: Dict[str, Any], keys: Tuple[str, ...]) -> int:
+        """Mengambil field integer positif pertama dari root dict atau sub-dict top_provider/architecture."""
+        sources = [entry]
+        for sub_key in ("top_provider", "architecture", "limits", "metadata"):
+            sub = entry.get(sub_key)
+            if isinstance(sub, dict):
+                sources.append(sub)
+        for src in sources:
+            for k in keys:
+                val = src.get(k)
+                if isinstance(val, (int, float)) and val > 0:
+                    return int(val)
+                if isinstance(val, str) and val.isdigit() and int(val) > 0:
+                    return int(val)
+        return 0
+
+    def fetch_tier1_model_info(self, timeout: int = 15) -> Dict[str, Any]:
+        """Membaca metadata model Tier 1 dari endpoint /v1/models."""
+        models_url = self.derive_models_url(self.tier1_url)
+        family = self.detect_model_family(self.tier1_model)
+        result: Dict[str, Any] = {
+            "model_id": self.tier1_model,
+            "models_url": models_url,
+            "family": family,
+            "found": False,
+            "context_length": 0,
+            "max_tokens": 0,
+            "available_models": [],
+            "error": ""
+        }
+        if not models_url:
+            result["error"] = "URL Tier 1 kosong"
+            return result
+
+        headers = {
+            "Authorization": f"Bearer {self.tier1_api_key}" if self.tier1_api_key else "Bearer none",
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "application/json"
+        }
+        try:
+            req = urllib.request.Request(models_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore").strip()
+            payload = json.loads(raw)
+            entries = payload.get("data", []) if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+            if not isinstance(entries, list):
+                entries = []
+
+            avail = []
+            matched = None
+            target_lower = (self.tier1_model or "").lower()
+            target_tail = target_lower.split("/")[-1]
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                mid = str(item.get("id") or item.get("name") or "").strip()
+                if mid:
+                    avail.append(mid)
+                mid_lower = mid.lower()
+                if mid_lower == target_lower and matched is None:
+                    matched = item
+                elif matched is None and target_tail and mid_lower.split("/")[-1] == target_tail:
+                    matched = item
+
+            result["available_models"] = avail
+            if matched:
+                result["found"] = True
+                result["model_id"] = str(matched.get("id") or self.tier1_model)
+                result["family"] = self.detect_model_family(result["model_id"])
+                result["context_length"] = self._extract_int_field(
+                    matched,
+                    ("context_length", "max_context_length", "context_window", "max_model_len", "input_token_limit", "n_ctx")
+                )
+                result["max_tokens"] = self._extract_int_field(
+                    matched,
+                    ("max_completion_tokens", "max_output_tokens", "max_tokens", "output_token_limit")
+                )
+        except Exception as e:
+            result["error"] = str(e)
+
+        return result
+
+    def compute_auto_tune(self, model_info: Optional[Dict[str, Any]] = None, rpm: int = 0,
+                          avg_chapter_paras: Optional[float] = None) -> Dict[str, Any]:
+        """Menghitung konfigurasi chunk_size, single-chapter cap, dan worker optimal tanpa memicu clumping."""
+        info = model_info if model_info is not None else self.fetch_tier1_model_info()
+        family = info.get("family") or self.detect_model_family(self.tier1_model)
+        ctx = int(info.get("context_length") or 0)
+        max_tok = int(info.get("max_tokens") or 0)
+
+        ctx_estimated = False
+        if ctx <= 0:
+            ctx_estimated = True
+            family_ctx_defaults = {
+                "gemini": 128000,
+                "deepseek": 64000,
+                "claude": 128000,
+                "gpt": 128000,
+                "llama": 32000,
+                "qwen": 32000,
+                "mistral": 32000,
+            }
+            ctx = family_ctx_defaults.get(family, 16000)
+
+        # Batas aman 80-120 paragraf (atau 1 bab penuh <= 150) untuk model context besar
+        # agar prosa tetap tajam 1:1 tanpa clumping / diringkas model.
+        if ctx >= 200_000:
+            if family == "deepseek":
+                chunk_size = 80
+                single_chapter_max = 100
+            else:
+                chunk_size = 120
+                single_chapter_max = 150
+        elif ctx >= 64_000:
+            chunk_size = 90 if family != "deepseek" else 85
+            single_chapter_max = 130
+        elif ctx >= 32_000:
+            chunk_size = 60
+            single_chapter_max = 80
+        else:
+            chunk_size = 35
+            single_chapter_max = 0
+
+        if max_tok > 0:
+            # Estimasi konservatif ~75 token output per paragraf terjemahan
+            safe_out_cap = max(35, int((max_tok * 0.75) / 75))
+            if chunk_size > safe_out_cap:
+                chunk_size = safe_out_cap
+            if single_chapter_max > safe_out_cap:
+                single_chapter_max = safe_out_cap if safe_out_cap >= 60 else 0
+
+        eff_rpm = max(0, int(rpm or 0))
+        if eff_rpm > 0:
+            if eff_rpm < 12:
+                rec_workers = 1
+            elif eff_rpm <= 32:
+                rec_workers = 2
+            elif eff_rpm <= 50:
+                rec_workers = 3
+            else:
+                rec_workers = 4
+        else:
+            rec_workers = None
+
+        avg_p = float(avg_chapter_paras) if avg_chapter_paras and avg_chapter_paras > 0 else 100.0
+        if single_chapter_max > 0 and avg_p <= single_chapter_max:
+            reqs_per_chapter = 1.0
+        else:
+            reqs_per_chapter = max(1.0, float(math.ceil(avg_p / max(1, chunk_size))))
+
+        est_ch_per_min = (eff_rpm / reqs_per_chapter) if eff_rpm > 0 else None
+
+        return {
+            "model_info": info,
+            "family": family,
+            "effective_context": ctx,
+            "context_estimated": ctx_estimated,
+            "max_tokens": max_tok,
+            "chunk_size": chunk_size,
+            "single_chapter_max_paras": single_chapter_max,
+            "merge_title": True,
+            "recommended_workers": rec_workers,
+            "reqs_per_chapter_est": reqs_per_chapter,
+            "est_chapters_per_min": est_ch_per_min,
+        }
+
     def get_system_prompt(self, is_adult: bool = False) -> str:
         """Menyusun system prompt dinamis dengan penekanan ketat pada integritas makna inti."""
         if is_adult and self.custom_adult_prompt:
@@ -100,6 +366,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
    - Dilarang memotong, meringkas, menghilangkan baris, atau mengarang (halusinasi) adegan baru.
 4. INTEGRITAS STRUKTUR PARAGRAF (ANTI-PEMOTONGAN DIALOG):
    - Wajib mempertahankan struktur pembagian paragraf persis seperti naskah sumber (1:1 korespondensi paragraf).
+   - Wajib mempertahankan tanda kutip dialog ("..." / “...”) dan monolog batin ('...') persis seperti naskah sumber; jangan menghapus tanda kutip pada baris dialog.
    - Dilarang memotong percakapan panjang atau monolog menjadi baris/paragraf baru jika aslinya berada dalam satu kesatuan.
    - Dilarang membuat spasi ke bawah atau baris kosong buatan di tengah-tengah tuturan atau jeda kalimat (“...”) yang tidak ada di naskah aslinya.
 5. ZERO FOREIGN CHARACTERS & NAMA/ISTILAH:
@@ -139,7 +406,9 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         if len(text.strip()) < 15 and len(source_text.strip()) >= 30:
             return True
         t_lower = text.lower()
-        return any(term in t_lower for term in REFUSAL_TERMS)
+        if any(term in t_lower for term in REFUSAL_TERMS):
+            return True
+        return bool(REFUSAL_REGEX.search(text))
 
     def has_foreign_leak(self, text: str, source_text: str = "") -> bool:
         """Memeriksa kebocoran alfabet asing jika targetnya bukan bahasa tersebut."""
@@ -154,10 +423,16 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             hanzi_out = len(re.findall(r'[\u4e00-\u9fff]', clean_text))
             hangul_out = len(re.findall(r'[\uac00-\ud7a3]', clean_text))
 
-            # Deteksi kebocoran: target Indonesia/Latin tidak boleh memuat karakter Hanzi/Hangul
-            if hanzi_out > 3:
+            # Deteksi kebocoran: jika naskah sumber tidak mengandung Hanzi/Hangul,
+            # maka output tidak boleh memuat lebih dari 3 karakter asing.
+            if hanzi_src == 0 and hanzi_out > 3:
                 return True
-            if hangul_out > 3:
+            elif hanzi_src > 0 and hanzi_out > hanzi_src + 5:
+                return True
+
+            if hangul_src == 0 and hangul_out > 3:
+                return True
+            elif hangul_src > 0 and hangul_out > 5:
                 return True
 
             # Deteksi kebocoran bahasa Inggris jika target adalah Bahasa Indonesia
@@ -173,8 +448,10 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         return False
 
     def _call_api(self, model: str, prompt: str, system_prompt: str, url: str, api_key: str, source_raw: str = "") -> Tuple[str, str]:
-        """Melakukan pemanggilan streaming ke API endpoint per tier."""
+        """Melakukan pemanggilan streaming/non-streaming ke API endpoint per tier."""
         is_local = "127.0.0.1" in url or "localhost" in url
+        m_lower = (model or "").lower()
+        use_stream = (not is_local) and (self.rpm > 0 or "oao.ai.id" in url or "deepseek" in m_lower)
 
         payload = {
             "model": model,
@@ -183,10 +460,14 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 {"role": "user", "content": prompt}
             ],
             "temperature": 0.3,
-            "stream": False
+            "stream": use_stream
         }
-        if "gemini" in model.lower() or "flash" in model.lower():
+        if use_stream and "oao.ai.id" in url:
+            payload["stream_options"] = {"include_usage": True}
+        if "gemini" in m_lower or "flash" in m_lower:
             payload["reasoning_effort"] = "low"
+        if not is_local and ("deepseek" in m_lower or "gemini" in m_lower or "oao.ai.id" in url):
+            payload["max_tokens"] = 32768
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}" if api_key else "Bearer none",
@@ -195,19 +476,65 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         }
         
         last_error = "Unknown error"
-        for attempt in range(2):
+        max_attempts = 5 if (self.rpm > 0 and not is_local) else 2
+        for attempt in range(max_attempts):
             try:
+                if not is_local and self.rpm > 0:
+                    self.rate_limiter.acquire()
+
                 req = urllib.request.Request(
                     url,
                     data=json.dumps(payload).encode("utf-8"),
                     headers=headers
                 )
-                timeout_val = 300 if is_local else 120
-                with urllib.request.urlopen(req, timeout=timeout_val) as resp:
-                    raw_body = resp.read().decode("utf-8", errors="ignore").strip()
-
+                timeout_val = 300 if is_local else 240
+                req_t0 = time.time()
                 out = ""
                 tokens_sec_str = ""
+                completion_tokens = 0
+                timings: Dict[str, Any] = {}
+
+                with urllib.request.urlopen(req, timeout=timeout_val) as resp:
+                    if use_stream:
+                        res_chunks = []
+                        raw_json_lines = []
+                        is_plain_json = False
+                        for raw_line in resp:
+                            line = raw_line.decode("utf-8", errors="ignore").strip()
+                            if not line:
+                                continue
+                            if not res_chunks and not raw_json_lines and line.startswith("{"):
+                                is_plain_json = True
+                            if is_plain_json:
+                                raw_json_lines.append(line)
+                                continue
+                            if line.startswith("data: "):
+                                ds = line[6:].strip()
+                                if ds == "[DONE]":
+                                    break
+                                try:
+                                    obj = json.loads(ds)
+                                except Exception:
+                                    continue
+                                if isinstance(obj.get("usage"), dict) and obj["usage"].get("completion_tokens"):
+                                    completion_tokens = int(obj["usage"]["completion_tokens"])
+                                if isinstance(obj.get("timings"), dict):
+                                    timings = obj["timings"]
+                                ch = obj.get("choices") or []
+                                if ch:
+                                    delta_c = (ch[0].get("delta") or {}).get("content", "")
+                                    if delta_c:
+                                        res_chunks.append(delta_c)
+                        if is_plain_json:
+                            raw_body = "\n".join(raw_json_lines).strip()
+                        else:
+                            raw_body = ""
+                            out = "".join(res_chunks).strip()
+                    else:
+                        raw_body = resp.read().decode("utf-8", errors="ignore").strip()
+
+                req_dt = max(0.1, time.time() - req_t0)
+
                 if raw_body.startswith("{"):
                     try:
                         clean_json_str = raw_body
@@ -215,41 +542,64 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                             clean_json_str = clean_json_str.split("data: [DONE]")[0].strip()
                         resp_json, _ = json.JSONDecoder().raw_decode(clean_json_str)
                         out = resp_json.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-                        # Ambil usage data untuk menghitung tokens/s
                         usage = resp_json.get("usage", {})
-                        completion_tokens = usage.get("completion_tokens", 0)
-                        timings = resp_json.get("timings", {})
-                        t_per_s = timings.get("predicted_per_second")
-                        if t_per_s:
-                            tokens_sec_str = f" (~{t_per_s:.1f} tokens/s)"
-                        elif completion_tokens and "duration" in timings:
-                            dur_s = timings["duration"] / 1000.0 if timings["duration"] > 100 else timings["duration"]
-                            if dur_s > 0:
-                                tokens_sec_str = f" (~{completion_tokens / dur_s:.1f} tokens/s)"
+                        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+                        timings = resp_json.get("timings", {}) or {}
                     except Exception:
                         pass
-                elif "data: " in raw_body:
+                elif raw_body and "data: " in raw_body:
                     res = []
                     for line in raw_body.splitlines():
                         l = line.strip()
                         if l.startswith("data: ") and l != "data: [DONE]":
                             try:
-                                c = json.loads(l[6:])["choices"][0].get("delta", {}).get("content", "")
+                                obj = json.loads(l[6:])
+                                if isinstance(obj.get("usage"), dict) and obj["usage"].get("completion_tokens"):
+                                    completion_tokens = int(obj["usage"]["completion_tokens"])
+                                c = obj["choices"][0].get("delta", {}).get("content", "")
                                 if c:
                                     res.append(c)
                             except Exception:
                                 pass
                     out = "".join(res).strip()
 
+                t_per_s = timings.get("predicted_per_second")
+                if t_per_s:
+                    tokens_sec_str = f" (~{t_per_s:.1f} tokens/s)"
+                elif completion_tokens and "duration" in timings:
+                    dur_s = timings["duration"] / 1000.0 if timings["duration"] > 100 else timings["duration"]
+                    if dur_s > 0:
+                        tokens_sec_str = f" (~{completion_tokens / dur_s:.1f} tokens/s)"
+                elif completion_tokens > 0:
+                    tokens_sec_str = f" (~{completion_tokens / req_dt:.1f} tokens/s)"
+
                 # Bersihkan tag penalaran <think>...</think> jika model reasoning
                 if "<think>" in out and "</think>" in out:
                     out = re.sub(r'<think>.*?</think>', '', out, flags=re.DOTALL).strip()
 
-                # Bersihkan pembuka percakapan AI di awal output jika ada
-                out = re.sub(r'(?i)^(?:(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?|dari\s+)?teks\s+(?:fiksi\s+|novel\s+)?tersebut\s+ke\s+dalam\s+bahasa\s+indonesia.*?:?\s*\n*|berikut\s+(?:adalah\s+)?(?:hasil\s+)?terjemahan(?:nya)?(?:\s+ke\s+dalam\s+bahasa\s+indonesia)?.*?:?\s*\n*|tentu,?\s+(?:berikut|ini)\s+terjemahan(?:nya)?.*?:?\s*\n*)', '', out).strip()
+                # Bersihkan pembuka percakapan AI / gema prompt di awal output jika ada
+                out = re.sub(
+                    r'(?im)^(?:'
+                    r'(?:berikut\s+(?:adalah\s+)?(?:hasil\s+)?|dari\s+)?teks\s+(?:novel\s+|fiksi\s+)*(?:tersebut|berikut|ini|dari\s+bahasa\s+\w+).*?:?\**\s*\n*'
+                    r'|dari\s+teks\s+tersebut\s*:?\s*\n*'
+                    r'|berikut\s+(?:adalah\s+)?(?:hasil\s+)?terjemahan(?:nya)?(?:\s+ke\s+dalam\s+bahasa\s+indonesia)?.*?:?\s*\n*'
+                    r'|tentu,?\s+(?:berikut|ini)\s+terjemahan(?:nya)?.*?:?\s*\n*'
+                    r'|pertahankan\s+100%\s+inti\s+makna.*?:?\s*\n*'
+                    r')',
+                    '',
+                    out
+                ).strip()
 
                 # Bersihkan blok catatan penerjemah / glosarium di akhir jika ada
                 out = re.sub(r'(?i)\n*(?:\*\*|###)?\s*(?:catatan(?:\s+istilah|\s+penerjemah|\s+tambahan)?|glosarium|translator[\'’]?s?\s*notes?):.*$', '', out, flags=re.DOTALL).strip()
+
+                out_lower = out.lower()
+                if "no visible answer was produced" in out_lower or "hit its output-token limit" in out_lower:
+                    last_error = "Reasoning melebihi batas max_tokens (no visible answer)"
+                    if attempt < max_attempts - 1:
+                        time.sleep(1)
+                        continue
+                    return "", last_error
 
                 if out and not self.is_refusal(out, source_text=source_raw) and not self.has_foreign_leak(out, source_text=source_raw):
                     return out, f"ok{tokens_sec_str}"
@@ -260,6 +610,18 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             except urllib.error.HTTPError as e:
                 if e.code == 429:
                     last_error = "HTTP 429 Rate Limit / Kuota Habis"
+                    if self.rpm > 0 and not is_local and attempt < max_attempts - 1:
+                        retry_after = 0.0
+                        try:
+                            ra_hdr = e.headers.get("Retry-After") if e.headers else None
+                            if ra_hdr:
+                                retry_after = float(ra_hdr)
+                        except Exception:
+                            retry_after = 0.0
+                        backoff_s = max(retry_after, min(60.0, 4.0 * (2 ** attempt)) + random.uniform(0.5, 2.0))
+                        self.rate_limiter.trigger_cooldown(backoff_s)
+                        time.sleep(backoff_s)
+                        continue
                 elif e.code == 503:
                     last_error = "HTTP 503 Service Unavailable / Limit Neurons Habis"
                 elif e.code in (500, 502, 504):
@@ -268,18 +630,26 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     last_error = f"HTTP {e.code} Auth Error / API Key Ditolak"
                 else:
                     last_error = f"HTTP {e.code} Error"
+                if attempt >= 1:
+                    break
                 time.sleep(1)
             except urllib.error.URLError as e:
                 if is_local and "refused" in str(e).lower():
                     last_error = f"Server Lokal ({url}) offline / belum dinyalakan"
                 else:
                     last_error = f"Koneksi Gagal / URLError ({e})"
+                if attempt >= 1:
+                    break
                 time.sleep(1)
             except (socket.timeout, TimeoutError):
                 last_error = f"Timeout ({url})"
+                if attempt >= 1:
+                    break
                 time.sleep(1)
             except Exception as e:
                 last_error = f"Exception: {e}"
+                if attempt >= 1:
+                    break
                 time.sleep(1)
 
         return "", last_error
@@ -290,9 +660,18 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         for old, new in self.replacements.items():
             text = text.replace(old, new)
 
+        title_note = ""
+        if chunk_list and chunk_list[0].startswith("[[JUDUL_BAB]]:"):
+            title_note = (
+                "Catatan format: Baris pertama yang diawali '[[JUDUL_BAB]]:' adalah judul bab; "
+                "terjemahkan judulnya dengan tetap mempertahankan awalan persis '[[JUDUL_BAB]]: ' di baris pertama, "
+                "lalu lanjutkan terjemahan paragraf cerita di baris berikutnya.\n"
+            )
+
         user_prompt = (
             f"Terjemahkan teks novel fiksi berikut dari bahasa {self.source_lang} ke bahasa {self.target_lang}.\n"
-            f"Pertahankan 100% inti makna, emosi, dan konteks aslinya tanpa melenceng:\n\n{text}"
+            f"Pertahankan 100% inti makna, emosi, dan konteks aslinya tanpa melenceng:\n"
+            f"{title_note}\n{text}"
         )
 
         failures = {}
@@ -315,7 +694,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 source_raw=text
             )
             if out1:
-                return out1, f"Tier 1 [{self.tier1_model}]{err1.replace('ok', '')}"
+                return out1, f"Tier 1 [{self.tier1_model}]{err1.removeprefix('ok')}"
 
             # Coba adult prompt pada Tier 1 jika ditolak filter
             if "refusal" in err1.lower() or "terfilter" in err1.lower():
@@ -328,7 +707,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     source_raw=text_softened
                 )
                 if out1_adult:
-                    return out1_adult, f"Tier 1 (Adult) [{self.tier1_model}]{err1_adult.replace('ok', '')}"
+                    return out1_adult, f"Tier 1 (Adult) [{self.tier1_model}]{err1_adult.removeprefix('ok')}"
 
                 failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = err1_adult
             else:
@@ -349,7 +728,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 source_raw=text
             )
             if out2:
-                return out2, f"Tier 2 [{self.tier2_model}]{err2.replace('ok', '')}"
+                return out2, f"Tier 2 [{self.tier2_model}]{err2.removeprefix('ok')}"
 
             # Fallback kedua jika ditolak: gunakan instruksi netral dengan text_softened
             out2_soft, err2_soft = self._call_api(
@@ -361,7 +740,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 source_raw=text_softened
             )
             if out2_soft:
-                return out2_soft, f"Tier 2 (Softened) [{self.tier2_model}]{err2_soft.replace('ok', '')}"
+                return out2_soft, f"Tier 2 (Softened) [{self.tier2_model}]{err2_soft.removeprefix('ok')}"
 
             # Fallback ketiga khusus konten 18+ / Gore / Dark Fantasy: gunakan Qwen 32B atau Mistral di router
             out2_qwen, err2_qwen = self._call_api(
@@ -373,7 +752,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 source_raw=text
             )
             if out2_qwen:
-                return out2_qwen, f"Tier 2 (Qwen) [cf/@cf/qwen/qwen2.5-coder-32b-instruct]{err2_qwen.replace('ok', '')}"
+                return out2_qwen, f"Tier 2 (Qwen) [cf/@cf/qwen/qwen2.5-coder-32b-instruct]{err2_qwen.removeprefix('ok')}"
 
             # Fallback keempat: gunakan oc/deepseek-v4.1-flash-free di router dengan retry backoff
             out2_ds, err2_ds = "", ""
@@ -387,7 +766,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     source_raw=text
                 )
                 if out2_ds:
-                    return out2_ds, f"Tier 2 (DeepSeek) [oc/deepseek-v4.1-flash-free]{err2_ds.replace('ok', '')}"
+                    return out2_ds, f"Tier 2 (DeepSeek) [oc/deepseek-v4.1-flash-free]{err2_ds.removeprefix('ok')}"
                 time.sleep(2 * (ds_try + 1))
             failures[f"Tier 2 ({self.tier2_model} @ {self.tier2_url})"] = err2_qwen or err2_ds or err2
         else:
@@ -406,7 +785,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 source_raw=text
             )
             if out3:
-                return out3, f"Tier 3 [{self.tier3_model}]{err3.replace('ok', '')}"
+                return out3, f"Tier 3 [{self.tier3_model}]{err3.removeprefix('ok')}"
             failures[f"Tier 3 ({self.tier3_model} @ {self.tier3_url})"] = err3
         else:
             failures["Tier 3"] = "Model / URL tidak dikonfigurasi"

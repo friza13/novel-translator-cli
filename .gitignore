@@ -2,7 +2,9 @@
 *.txt
 *.log
 *.db
-*.sqlite
+*.db.bak*
+*.sqlite*
+data/
 *_build_temp/
 __pycache__/
 .venv/
