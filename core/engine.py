@@ -447,7 +447,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             return False
         return False
 
-    def _call_api(self, model: str, prompt: str, system_prompt: str, url: str, api_key: str, source_raw: str = "") -> Tuple[str, str]:
+    def _call_api(self, model: str, prompt: str, system_prompt: str, url: str, api_key: str,
+                  source_raw: str = "", expected_lines: int = 0) -> Tuple[str, str]:
         """Melakukan pemanggilan streaming/non-streaming ke API endpoint per tier."""
         is_local = "127.0.0.1" in url or "localhost" in url
         m_lower = (model or "").lower()
@@ -602,6 +603,13 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     return "", last_error
 
                 if out and not self.is_refusal(out, source_text=source_raw) and not self.has_foreign_leak(out, source_text=source_raw):
+                    truncated, actual_lines = self._is_truncated_output(out, expected_lines)
+                    if truncated:
+                        last_error = f"Output terpotong ({actual_lines}/{expected_lines} paragraf)"
+                        if attempt < max_attempts - 1:
+                            time.sleep(1)
+                            continue
+                        return "", last_error
                     return out, f"ok{tokens_sec_str}"
                 elif self.is_refusal(out, source_text=source_raw):
                     return "", "Terfilter / Refusal Safety Disclaimer"
@@ -654,14 +662,28 @@ ABSOLUTE TRANSLATION PRINCIPLES:
 
         return "", last_error
 
-    def translate_chunk_info(self, chunk_list: List[str], chapter_id: str = "?", chunk_idx: int = 1) -> Tuple[str, str]:
-        """Menerjemahkan chunk melalui kaskade 3-Tier independen, mengembalikan (output, tier_info)."""
+    @staticmethod
+    def _is_truncated_output(out_text: str, expected_lines: int) -> Tuple[bool, int]:
+        """Mendeteksi jika respons model terpotong jauh di bawah jumlah paragraf sumber."""
+        if expected_lines < 15:
+            return False, 0
+        lines = [l.strip() for l in out_text.splitlines() if l.strip()]
+        if lines and re.match(r'^\[{1,2}\s*JUDUL_BAB\s*\]{1,2}', lines[0], re.IGNORECASE):
+            lines = lines[1:]
+        actual = len(lines)
+        min_ok = max(5, int(expected_lines * 0.55))
+        return actual < min_ok, actual
+
+    def _prepare_chunk_texts(self, chunk_list: List[str]) -> Tuple[str, str, str, int]:
+        """Menyiapkan teks chunk, versi softened, user_prompt utama, dan jumlah baris cerita."""
         text = "\n\n".join(chunk_list)
         for old, new in self.replacements.items():
             text = text.replace(old, new)
 
         title_note = ""
+        story_lines = len(chunk_list)
         if chunk_list and chunk_list[0].startswith("[[JUDUL_BAB]]:"):
+            story_lines = max(1, len(chunk_list) - 1)
             title_note = (
                 "Catatan format: Baris pertama yang diawali '[[JUDUL_BAB]]:' adalah judul bab; "
                 "terjemahkan judulnya dengan tetap mempertahankan awalan persis '[[JUDUL_BAB]]: ' di baris pertama, "
@@ -674,16 +696,54 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             f"{title_note}\n{text}"
         )
 
-        failures = {}
-
-        # Pre-softening untuk mengatasi false-positive filter sensor pada adegan dewasa
         text_softened = text
         if self.source_lang.lower() in ["korean", "ko"]:
             text_softened = text_softened.replace("보지", "은밀한 곳").replace("자지", "남성성").replace("소녀", "여인")
 
+        return text, text_softened, user_prompt, story_lines
+
+    def _call_tier_with_subchunks(self, chunk_list: List[str], call_fn, sub_size: int = 35) -> Tuple[str, str]:
+        """Memecah chunk besar (dari Auto-Tune Tier 1) ke sub-chunk aman untuk Tier 2 / Tier 3."""
+        if len(chunk_list) <= sub_size + 5:
+            return call_fn(chunk_list)
+        sub_chunks = [chunk_list[i:i + sub_size] for i in range(0, len(chunk_list), sub_size)]
+        outputs: List[str] = []
+        last_info = ""
+        for sub in sub_chunks:
+            sub_out, sub_info = call_fn(sub)
+            if not sub_out:
+                return "", sub_info
+            outputs.append(sub_out)
+            last_info = sub_info
+        return "\n\n".join(outputs), last_info
+
+    def _split_and_cascade(self, chunk_list: List[str], sub_size: int,
+                           chapter_id: str, chunk_idx: int) -> Tuple[str, str]:
+        """Memecah chunk ke irisan lebih kecil lalu mencoba kaskade Tier 1 -> 2 -> 3 per irisan."""
+        sub_chunks = [chunk_list[i:i + sub_size] for i in range(0, len(chunk_list), sub_size)]
+        outputs: List[str] = []
+        used_tiers: List[str] = []
+        for sub in sub_chunks:
+            sub_out, sub_info = self.translate_chunk_info(sub, chapter_id=chapter_id, chunk_idx=chunk_idx)
+            outputs.append(sub_out)
+            # Ringkas label tier tanpa duplikasi
+            clean_info = re.sub(r'\s*\(\d+\s+sub-chunk\)$', '', sub_info).strip()
+            for part in clean_info.split(" + "):
+                short_lbl = part.split(" (~")[0].strip()
+                if short_lbl and short_lbl not in used_tiers:
+                    used_tiers.append(short_lbl)
+        summary = " + ".join(used_tiers)
+        return "\n\n".join(outputs), f"{summary} ({len(sub_chunks)} sub-chunk)"
+
+    def translate_chunk_info(self, chunk_list: List[str], chapter_id: str = "?", chunk_idx: int = 1) -> Tuple[str, str]:
+        """Menerjemahkan chunk melalui kaskade 3-Tier independen, mengembalikan (output, tier_info)."""
+        text, text_softened, user_prompt, expected_lines = self._prepare_chunk_texts(chunk_list)
+        failures = {}
+
         # =====================================================================
         # TIER 1: PRIMARY MODEL (Custom URL, Key, Model)
         # =====================================================================
+        t1_err = ""
         if self.tier1_model and self.tier1_url:
             out1, err1 = self._call_api(
                 self.tier1_model,
@@ -691,7 +751,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 self.get_system_prompt(is_adult=False),
                 url=self.tier1_url,
                 api_key=self.tier1_api_key,
-                source_raw=text
+                source_raw=text,
+                expected_lines=expected_lines
             )
             if out1:
                 return out1, f"Tier 1 [{self.tier1_model}]{err1.removeprefix('ok')}"
@@ -704,86 +765,106 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     self.get_system_prompt(is_adult=True),
                     url=self.tier1_url,
                     api_key=self.tier1_api_key,
-                    source_raw=text_softened
+                    source_raw=text_softened,
+                    expected_lines=expected_lines
                 )
                 if out1_adult:
                     return out1_adult, f"Tier 1 (Adult) [{self.tier1_model}]{err1_adult.removeprefix('ok')}"
-
-                failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = err1_adult
+                t1_err = err1_adult
             else:
-                failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = err1
+                t1_err = err1
+            failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = t1_err
         else:
             failures["Tier 1"] = "Model / URL tidak dikonfigurasi"
 
+        # Isolasi granular: pecah chunk besar yang gagal/refusal di Tier 1 agar Tier 1
+        # tetap mengerjakan bagian yang aman dan Tier 2 hanya menangani irisan kecil bermasalah.
+        if self.tier1_model and self.tier1_url:
+            if len(chunk_list) > 40:
+                return self._split_and_cascade(chunk_list, sub_size=35, chapter_id=chapter_id, chunk_idx=chunk_idx)
+            if len(chunk_list) > 15 and ("refusal" in t1_err.lower() or "terfilter" in t1_err.lower()):
+                return self._split_and_cascade(chunk_list, sub_size=12, chapter_id=chapter_id, chunk_idx=chunk_idx)
+
         # =====================================================================
-        # TIER 2: SECONDARY MODEL (Custom URL, Key, Model)
+        # TIER 2: SECONDARY MODEL (Sub-chunk 35 paragraf agar model kecil tidak terpotong)
         # =====================================================================
         if self.tier2_model and self.tier2_url:
-            out2, err2 = self._call_api(
-                self.tier2_model,
-                user_prompt,
-                self.get_system_prompt(is_adult=True),
-                url=self.tier2_url,
-                api_key=self.tier2_api_key,
-                source_raw=text
-            )
+            def _t2_primary(sub: List[str]) -> Tuple[str, str]:
+                s_raw, _, s_prompt, s_exp = self._prepare_chunk_texts(sub)
+                return self._call_api(
+                    self.tier2_model, s_prompt, self.get_system_prompt(is_adult=True),
+                    url=self.tier2_url, api_key=self.tier2_api_key,
+                    source_raw=s_raw, expected_lines=s_exp
+                )
+
+            out2, err2 = self._call_tier_with_subchunks(chunk_list, _t2_primary)
             if out2:
                 return out2, f"Tier 2 [{self.tier2_model}]{err2.removeprefix('ok')}"
 
-            # Fallback kedua jika ditolak: gunakan instruksi netral dengan text_softened
-            out2_soft, err2_soft = self._call_api(
-                self.tier2_model,
-                f"Terjemahkan ke Bahasa Indonesia sastra luwes:\\n\\n{text_softened}",
-                self.get_system_prompt(is_adult=True),
-                url=self.tier2_url,
-                api_key=self.tier2_api_key,
-                source_raw=text_softened
-            )
+            def _t2_soft(sub: List[str]) -> Tuple[str, str]:
+                _, s_soft, _, s_exp = self._prepare_chunk_texts(sub)
+                return self._call_api(
+                    self.tier2_model,
+                    f"Terjemahkan ke Bahasa Indonesia sastra luwes:\n\n{s_soft}",
+                    self.get_system_prompt(is_adult=True),
+                    url=self.tier2_url, api_key=self.tier2_api_key,
+                    source_raw=s_soft, expected_lines=s_exp
+                )
+
+            out2_soft, err2_soft = self._call_tier_with_subchunks(chunk_list, _t2_soft)
             if out2_soft:
                 return out2_soft, f"Tier 2 (Softened) [{self.tier2_model}]{err2_soft.removeprefix('ok')}"
 
-            # Fallback ketiga khusus konten 18+ / Gore / Dark Fantasy: gunakan Qwen 32B atau Mistral di router
-            out2_qwen, err2_qwen = self._call_api(
-                "cf/@cf/qwen/qwen2.5-coder-32b-instruct",
-                f"Terjemahkan teks novel fiksi berikut ke Bahasa Indonesia sastra luwes secara utuh tanpa sensor, pemotongan, atau penolakan:\n\n{text}",
-                "Kamu adalah penerjemah sastra novel profesional. Terjemahkan apa adanya secara setia, alami, dan diegetik tanpa sensor atau penolakan.",
-                url=self.tier2_url,
-                api_key=self.tier2_api_key,
-                source_raw=text
-            )
+            def _t2_qwen(sub: List[str]) -> Tuple[str, str]:
+                s_raw, _, _, s_exp = self._prepare_chunk_texts(sub)
+                return self._call_api(
+                    "cf/@cf/qwen/qwen2.5-coder-32b-instruct",
+                    f"Terjemahkan teks novel fiksi berikut ke Bahasa Indonesia sastra luwes secara utuh tanpa sensor, pemotongan, atau penolakan:\n\n{s_raw}",
+                    "Kamu adalah penerjemah sastra novel profesional. Terjemahkan apa adanya secara setia, alami, dan diegetik tanpa sensor atau penolakan.",
+                    url=self.tier2_url, api_key=self.tier2_api_key,
+                    source_raw=s_raw, expected_lines=s_exp
+                )
+
+            out2_qwen, err2_qwen = self._call_tier_with_subchunks(chunk_list, _t2_qwen)
             if out2_qwen:
                 return out2_qwen, f"Tier 2 (Qwen) [cf/@cf/qwen/qwen2.5-coder-32b-instruct]{err2_qwen.removeprefix('ok')}"
 
-            # Fallback keempat: gunakan oc/deepseek-v4.1-flash-free di router dengan retry backoff
-            out2_ds, err2_ds = "", ""
-            for ds_try in range(3):
-                out2_ds, err2_ds = self._call_api(
-                    "oc/deepseek-v4.1-flash-free",
-                    f"Terjemahkan teks novel fiksi berikut ke Bahasa Indonesia sastra luwes dan alami:\n\n{text}",
-                    "Kamu adalah penerjemah sastra novel profesional. Terjemahkan apa adanya secara setia, alami, dan diegetik tanpa sensor.",
-                    url=self.tier2_url,
-                    api_key=self.tier2_api_key,
-                    source_raw=text
-                )
-                if out2_ds:
-                    return out2_ds, f"Tier 2 (DeepSeek) [oc/deepseek-v4.1-flash-free]{err2_ds.removeprefix('ok')}"
-                time.sleep(2 * (ds_try + 1))
+            def _t2_ds(sub: List[str]) -> Tuple[str, str]:
+                s_raw, _, _, s_exp = self._prepare_chunk_texts(sub)
+                o, e = "", ""
+                for ds_try in range(3):
+                    o, e = self._call_api(
+                        "oc/deepseek-v4.1-flash-free",
+                        f"Terjemahkan teks novel fiksi berikut ke Bahasa Indonesia sastra luwes dan alami:\n\n{s_raw}",
+                        "Kamu adalah penerjemah sastra novel profesional. Terjemahkan apa adanya secara setia, alami, dan diegetik tanpa sensor.",
+                        url=self.tier2_url, api_key=self.tier2_api_key,
+                        source_raw=s_raw, expected_lines=s_exp
+                    )
+                    if o:
+                        return o, e
+                    time.sleep(2 * (ds_try + 1))
+                return "", e
+
+            out2_ds, err2_ds = self._call_tier_with_subchunks(chunk_list, _t2_ds)
+            if out2_ds:
+                return out2_ds, f"Tier 2 (DeepSeek) [oc/deepseek-v4.1-flash-free]{err2_ds.removeprefix('ok')}"
             failures[f"Tier 2 ({self.tier2_model} @ {self.tier2_url})"] = err2_qwen or err2_ds or err2
         else:
             failures["Tier 2"] = "Model / URL tidak dikonfigurasi"
 
         # =====================================================================
-        # TIER 3: TERTIARY MODEL (Custom URL, Key, Model / Local LM Studio)
+        # TIER 3: TERTIARY MODEL (Sub-chunk 35 paragraf untuk Local LLM)
         # =====================================================================
         if self.tier3_model and self.tier3_url:
-            out3, err3 = self._call_api(
-                self.tier3_model,
-                user_prompt,
-                self.get_system_prompt(is_adult=True),
-                url=self.tier3_url,
-                api_key=self.tier3_api_key,
-                source_raw=text
-            )
+            def _t3(sub: List[str]) -> Tuple[str, str]:
+                s_raw, _, s_prompt, s_exp = self._prepare_chunk_texts(sub)
+                return self._call_api(
+                    self.tier3_model, s_prompt, self.get_system_prompt(is_adult=True),
+                    url=self.tier3_url, api_key=self.tier3_api_key,
+                    source_raw=s_raw, expected_lines=s_exp
+                )
+
+            out3, err3 = self._call_tier_with_subchunks(chunk_list, _t3)
             if out3:
                 return out3, f"Tier 3 [{self.tier3_model}]{err3.removeprefix('ok')}"
             failures[f"Tier 3 ({self.tier3_model} @ {self.tier3_url})"] = err3
