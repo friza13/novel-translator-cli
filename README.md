@@ -14,9 +14,9 @@ TL_script_novel/
 ├── translate.py        # Entry point utama: CLI flags (argparse) & Menu Interaktif TUI bertingkat
 ├── core/
 │   ├── __init__.py     # Ekspor modul utama (NovelCache, TranslationEngine, NovelParser, EbookBuilder)
-│   ├── engine.py       # Klien LLM 3-Tier, SlidingWindowRateLimiter, Auto-Tune (/v1/models), & validasi output
-│   ├── parser.py       # Ekstraktor EPUB/TXT, filter junk Bunkobon, ruby sanitizer, & dialog stitching
-│   ├── cache.py        # Manajemen SQLite WAL tunggal (tabel novels & chapters)
+│   ├── engine.py       # Klien LLM 3-Tier, Rate Limiter, Auto-Tune (/v1/models), Glosarium, & Inferensi Advance
+│   ├── parser.py       # Ekstraktor EPUB/TXT, filter junk Bunkobon, ruby sanitizer, & anti-clumping stitching
+│   ├── cache.py        # Manajemen SQLite WAL tunggal (tabel novels, chapters, dan glossaries)
 │   └── builder.py      # Assembler EPUB 3 (nav.xhtml, toc.ncx, cover, ilustrasi) & kompilasi TXT
 ├── data/
 │   └── novels_cache.db # Database SQLite tunggal untuk seluruh koleksi novel — di-ignore Git
@@ -44,38 +44,39 @@ TL_script_novel/
 * **Global Rate Limiter (`SlidingWindowRateLimiter`)**:
   * Opsional lewat `--rpm <N>` atau menu TUI `[9]`. Mengatur batas request per menit secara thread-safe menggunakan jendela geser 60 detik lintas seluruh worker pada endpoint remote (endpoint lokal `127.0.0.1`/`localhost` otomatis dilewati).
   * Saat `rpm > 0` dan menerima **HTTP 429**, otomatis menjalankan *exponential backoff* (menghormati header `Retry-After` bila tersedia) serta cooldown global hingga 5 kali percobaan.
+* **Glosarium Ringkas & Normalisasi Istilah**:
+  * Setiap novel dapat menyimpan daftar istilah wajib (`glossaries`) yang disuntikkan secara super ringan ke *system prompt* (`<= 35` entri, ~150–250 token sehingga tetap ramah untuk model lokal 7B/8B) serta normalisasi alias deterministik (`0` token tambahan) agar nama tokoh, gelar, dan sapaan konsisten di seluruh bab.
 * **Streaming SSE & Deteksi Kualitas**:
   * Mendukung streaming SSE maupun JSON biasa, menghitung kecepatan (`tokens/s`) dari `timings` atau `usage.completion_tokens`, menghapus blok `<think>...</think>`, membersihkan basa-basi pembuka AI dan catatan penerjemah liar.
-  * Mendeteksi *refusal*, batas reasoning habis (`No visible answer was produced`), serta kebocoran karakter asing (`has_foreign_leak()` untuk Hanzi, Hangul, dan English stopwords saat target Bahasa Indonesia).
+  * Mendeteksi *refusal*, batas reasoning habis (`No visible answer was produced`), output terpotong/duplikasi, loop repetisi, clumping raksasa, serta kebocoran karakter asing (`has_foreign_leak()` untuk Hanzi, Hangul, dan English stopwords saat target Bahasa Indonesia).
 
 ### C. `core/parser.py` (Parser & Sanitizer Naskah)
 * Mendukung sumber input **`.epub`**, **folder berisi berkas `.txt`** (opsional `titles.json`), dan **berkas `.txt` tunggal**.
 * **Anti-Junk Bunkobon**: Menyaring berkas non-cerita seperti halaman sampul lipat (`p-fmatter`), lisensi (`p-caution`), kolofon (`p-colophon`), iklan toko (`p-bookwalker`), dsb., sambil meloloskan bab cerita, prolog (`序章`), interlude (`幕間`), fragmen (`断章`), dan kata penutup (`あとがき`).
 * **Ruby/Furigana & Tanda Baca Khusus**: Menghapus tag `<rt>`/`<rp>` sebelum tag HTML standar, membersihkan karakter *zero-width* & watermark angka acak scraper, tanpa merusak tanda baca dialog/telepati/sistem (`<...>`, `〈...〉`, `《...》`, `『...』`, `「...」`, em-dash `—`/`--`, `~`).
-* **Preservasi Ilustrasi & Stitching Dialog**: Mempertahankan penanda `[ILUSTRASI: nama_file]` pada posisi aslinya serta menyatukan kembali baris dialog/kalimat yang terbelah oleh tanda kutip terbuka, koma, atau tanda hubung menggantung (`sanitize_translated_lines()`).
+* **Preservasi Ilustrasi & Anti-Clumping Stitching**: Mempertahankan penanda `[ILUSTRASI: nama_file]` pada posisi aslinya serta menyatukan kembali baris dialog/kalimat yang terbelah secara aman (`sanitize_translated_lines()`), lengkap dengan pengaman agar kutip ganjil/campuran tidak menggumpalkan paragraf beruntun.
 
 ### D. `core/cache.py` & `core/builder.py`
-* `NovelCache` menyimpan tabel `novels` (metadata serial/volume/progres) dan `chapters` (`PRIMARY KEY (novel_slug, filename)`) dalam satu berkas `data/novels_cache.db` mode **WAL** (`timeout=60s`) agar aman diakses paralel multi-worker.
+* `NovelCache` menyimpan tabel `novels` (metadata serial/volume/progres), `chapters` (`PRIMARY KEY (novel_slug, filename)`), dan `glossaries` (`PRIMARY KEY (novel_slug, source_term)`) dalam satu berkas `data/novels_cache.db` mode **WAL** (`timeout=60s`) agar aman diakses paralel multi-worker.
 * `EbookBuilder` merakit **EPUB 3** (`nav.xhtml`, `toc.ncx`, halaman judul, cover, CSS tipografi, dan aset gambar ilustrasi) serta berkas **`.txt`** kompilasi, sekaligus menyalin salinan cepat EPUB ke `/home/priz/<slug>_ID.epub`.
 
 ---
 
-## 3. Mode Default vs Fitur Opsional (`--rpm`, `--auto-tune`, TUI)
+## 3. Pengaturan Advance (`OFF` / `Otomatis` / `Manual`) & Glosarium Konsisten
 
-Tanpa flag tambahan, perilaku skrip **100% mempertahankan setelan default lama**:
-* `chunk_size = 35` (`DEFAULT_CHUNK_SIZE`)
-* `workers = 4` (`DEFAULT_WORKERS`)
-* `rpm = 0` (rate limiter nonaktif)
-* `auto_tune = False` & terjemahan judul tetap melalui request terpisah.
+### A. 3 Mode Pengaturan Advance
+1. **`OFF` (Default Aman — `.env`)**:
+   * Tanpa flag tambahan (atau `--advance off`), perilaku skrip **100% memakai setelan default `.env`**: `chunk_size=35`, `workers=4`, `rpm=0`, tanpa batas 1-bab, judul terpisah, `max_tokens` bawaan, `reasoning_effort=auto`, dan `temperature=0.3`.
+2. **`Otomatis / Rekomendasi` (`--advance auto` atau `--auto-tune`)**:
+   * Membaca metadata model Tier 1 dari `/v1/models` (`context_length`, `max_tokens`, keluarga model `deepseek`/`gemini`/`llama`/`qwen`/dll.; fallback ke heuristik keluarga model jika tidak tercantum).
+   * Menyetel `chunk_size` di rentang aman **75–120 paragraf/chunk** dan mode **1 bab penuh = 1 request** untuk bab pendek ($\le 90$–$150$ paragraf tergantung context/RPM) agar prosa tetap tajam 1:1 tanpa *clumping*.
+   * Mengaktifkan **Hemat Request Judul** (`[[JUDUL_BAB]]: ...` digabung ke chunk ke-1) dan menyesuaikan `workers` bila `--rpm` aktif.
+3. **`Manual` (`--advance manual` atau atur langsung spek di CLI/TUI)**:
+   * Anda mengontrol penuh seluruh parameter TL tanpa ditimpa Auto-Tune: `RPM`, `Chunk Size`, `Batas 1 Bab = 1 Req`, `Hemat Judul`, `Max Output Tokens`, `Reasoning Effort` (`auto`/`off`/`none`/`minimal`/`low`/`medium`/`high`), `Temperature`, `Workers`, dan `Model Tier 1`.
 
-Saat fitur opsional diaktifkan (lewat CLI flag maupun menu TUI `[9]`):
-1. **`--rpm <N>`**: Mengaktifkan `SlidingWindowRateLimiter` global lintas worker + backoff HTTP 429.
-2. **`--auto-tune`**:
-   * Membaca metadata model Tier 1 dari endpoint `/v1/models` (`context_length`, `max_tokens`, keluarga model `deepseek`/`gemini`/`llama`/`qwen`/dll.; fallback ke heuristik keluarga model jika field tidak tersedia).
-   * Menyetel `chunk_size` di rentang aman **80–120 paragraf/chunk** (tidak memaksa 50% context agar prosa tetap tajam 1:1 dan tidak diringkas model), serta mode **1 bab penuh = 1 request** untuk bab pendek ($\le 100$ paragraf pada DeepSeek atau $\le 150$ pada model context besar lain, tetap dibatasi `max_tokens`).
-   * **Hemat request judul**: menyisipkan penanda `[[JUDUL_BAB]]: ...` di awal chunk ke-1 lalu memisahkannya sebelum sanitasi paragraf (dengan fallback otomatis ke request terpisah `chunk_idx=0` jika model melewatkan penanda tersebut).
-   * **Penyesuaian worker otomatis**: jika `--rpm` aktif dan `--workers` tidak ditentukan manual, worker disesuaikan agar antrean stabil (misal `2` worker untuk 12–32 RPM, `3` worker untuk 33–50 RPM).
-3. **`--chunk-size <N>` & `--model <nama>`**: Override manual ukuran chunk dan model Tier 1 untuk satu sesi tanpa mengubah `.env` (Tier 2 & Tier 3 tetap memakai konfigurasi `.env`).
+### B. Konsistensi Istilah Berulang Per-Novel (Berlaku di Semua Mode)
+* **Berlaku di mode `OFF`, `auto`, maupun `manual`** (serta di Tier 1, 2, dan 3).
+* Saat novel sudah memiliki $\ge 2$ bab terjemahan dan belum memiliki glosarium, skrip dapat mengekstrak hingga 20 istilah kunci (nama tokoh, gelar, marga, panggilan kekerabatan) secara otomatis—atau Anda dapat mengelolanya langsung lewat menu TUI `[G]` dan flag `--auto-glossary`.
 
 ---
 
@@ -122,30 +123,104 @@ Saat fitur opsional diaktifkan (lewat CLI flag maupun menu TUI `[9]`):
 
 ---
 
-## 5. Mode Menu Interaktif Terminal (TUI)
+## 5. Mode Menu Interaktif Terminal (TUI) & Ilustrasi Alur
 
 Jalankan tanpa argumen atau dengan `-m`:
 
 ```bash
 python3 translate.py
-# atau langsung membuka novel tertentu di TUI (bisa dikombinasikan dengan flag sesi):
-python3 translate.py -n <slug_novel> --menu --advance auto --rpm 27
+# atau langsung membuka TUI dengan mode Advance tertentu:
+python3 translate.py -m --advance auto --rpm 27
 ```
 
-* **Level 1 (`Library Manager`)**: Daftar seluruh novel (`📖` Web Novel flat dan `📚` Serial Light Novel per grup), `[A]` Tambah Novel Baru, `[0]` Keluar.
-* **Level 1.5 (`Volume Selector`)**: Khusus serial Light Novel untuk memilih jilid atau `[A]` Tambah Volume Baru.
-* **Level 2 (`Novel Action Menu`)**:
-  * `[1]` Lihat Tabel Status Seluruh Bab
-  * `[2]` Baca / View Isi Bab Terjemahan di Terminal
-  * `[3]` Terjemahkan Bab Tertentu (berdasarkan range/nomor)
-  * `[4]` Terjemahkan Seluruh Bab yang Belum Selesai (*Auto-TODO*)
-  * `[5]` Jalankan Audit Mutu & Validasi Linguistik
-  * `[6]` Ekspor Berkas Hasil Terjemahan (`EPUB 3`, `TXT`, atau keduanya)
-  * `[7]` Atur Jumlah Worker Paralel
-  * `[8]` Tambah Bab Baru / Lanjutan (*Ongoing Append*)
-  * `[9]` **Pengaturan Advance Sesi** (pilih `OFF` / `Otomatis Rekomendasi /v1/models` / `Manual` untuk mengatur `RPM`, `Chunk Size`, `1 Bab = 1 Req`, `Hemat Judul`, `Max Tokens`, `Reasoning Effort`, `Temperature`, `Workers`, dan `Model Tier 1` tanpa menyentuh `.env`)
-  * `[G]` **Kelola Glosarium Istilah Novel** (tambah/edit/ekstrak otomatis istilah berulang + normalisasi 0-token agar nama/gelar/sapaan konsisten di seluruh bab)
-  * `[0]` Kembali ke Library
+### Ilustrasi 1: Level 1 (`Library Manager`) & Level 2 (`Novel Action Menu`)
+```text
+================================================================================
+ NOVEL TRANSLATOR CLI - LIBRARY MANAGER
+ Database Proyek: /path/to/TL_script_novel/data/novels_cache.db
+================================================================================
+ Daftar Novel Terdaftar di Database:
+  [1] 📖 Contoh Web Novel (contoh_web_novel)
+      Bahasa: [Korean -> Indonesian] | Progres: 10 / 210 Bab (4.8% Selesai)
+  [2] 📚 Contoh Light Novel [5 Volume]
+      Bahasa: [Japanese -> Indonesian] | Progres Serial: 122 / 122 Bab (100.0%)
+--------------------------------------------------------------------------------
+  [A] Tambah Novel Baru (Daftarkan naskah raw/eng baru)
+  [0] Keluar (Exit)
+================================================================================
+```
+
+Setelah memilih novel (atau volume Light Novel pada **Level 1.5**), masuk ke **Novel Action Menu**:
+
+```text
+================================================================================
+ NOVEL TRANSLATOR CLI - ACTION MENU
+ Judul Novel : Contoh Web Novel (contoh_web_novel)
+ Bahasa      : [Korean -> Indonesian]
+ Progres     : 10 / 210 Bab (4.8% Selesai)
+ Workers     : 2 Thread | Chunk: 75 | RPM: 27 RPM | Advance: ON (Otomatis)
+ Model T1    : primary-model | Glosarium: 10 istilah
+ Lokasi Out  : /path/to/output/indo
+================================================================================
+  [1] Lihat Tabel Status Seluruh Bab (List & Progress Ala Calibre)
+  [2] Baca / View Isi Bab Terjemahan di Layar Terminal
+  [3] Terjemahkan Bab Tertentu (Pilih Range, misal: 14-30)
+  [4] Terjemahkan Seluruh Bab yang Belum Selesai (Auto-TODO)
+  [5] Jalankan Audit Mutu & Validasi Linguistik
+  [6] Ekspor Berkas Hasil Terjemahan (Pilih: EPUB saja / TXT saja / Keduanya)
+  [7] Atur Jumlah Worker Paralel (Saat Ini: 2)
+  [8] Tambah Bab Baru / Lanjutan (Append Bab dari File TXT / Folder / EPUB Baru)
+  [9] Pengaturan Advance (OFF / Otomatis Rekomendasi / Manual Spek TL)
+  [G] Kelola Glosarium Istilah Novel (Konsistensi Nama/Gelar/Sapaan)
+  [0] Kembali ke Daftar Novel (Library)
+================================================================================
+```
+
+### Ilustrasi 2: Sub-Menu `[9]` Pengaturan Advance (`OFF` / `Otomatis` / `Manual`)
+```text
+================================================================================
+ PENGATURAN ADVANCE SESI (TIDAK MENGUBAH .ENV)
+================================================================================
+  Mode Advance      : ON - Manual (Diatur User)
+  Batas RPM Global  : 27 RPM
+  Chunk Size        : 80 paragraf/chunk
+  1 Bab = 1 Request : <= 100 paragraf
+  Hemat Judul Bab   : AKTIF (gabung ke chunk 1)
+  Max Output Tokens : 16,384
+  Reasoning Effort  : minimal
+  Temperature       : 0.3
+  Workers Paralel   : 2 Thread
+  Model Tier 1      : primary-model
+--------------------------------------------------------------------------------
+  [1] Pilih Mode Advance (OFF / Otomatis Rekomendasi / Manual)
+  [2] Atur Batas RPM Global (0 = bebas, misal 27)
+  [3] Atur Chunk Size & Batas 1 Bab = 1 Request
+  [4] Nyalakan / Matikan Hemat Request Judul
+  [5] Atur Max Output Tokens (0 = bawaan skrip, misal 16384 / 32768)
+  [6] Atur Reasoning Effort (auto / off / none / minimal / low / medium / high)
+  [7] Atur Temperature (0.0 - 2.0, default 0.3)
+  [8] Ubah Model Tier 1 & Jumlah Workers
+  [9] Reset Semua Pengaturan Advance ke Default (.env)
+  [0] Kembali ke Action Menu
+================================================================================
+```
+
+### Ilustrasi 3: Sub-Menu `[G]` Glosarium Istilah Konsisten Per-Novel
+```text
+================================================================================
+ GLOSARIUM ISTILAH KONSISTEN PER-NOVEL (10 istilah aktif)
+================================================================================
+   1. 남부제독 -> Admiral Selatan  [Alias diseragamkan: Laksamana Selatan]
+   2. 리카르도 -> Ricardo  [Alias diseragamkan: Rikardo]
+   3. 델 마르 -> Del Mar
+--------------------------------------------------------------------------------
+  [1] Tambah / Ubah Istilah (Sumber -> Target + Alias Opsional)
+  [2] Ekstrak / Lengkapi Otomatis dari Bab yang Sudah Di-TL
+  [3] Hapus Satu Istilah
+  [4] Terapkan Normalisasi Alias ke Semua Bab di Cache & Rebuild EPUB/TXT
+  [0] Kembali ke Action Menu
+================================================================================
+```
 
 ---
 
@@ -154,20 +229,32 @@ python3 translate.py -n <slug_novel> --menu --advance auto --rpm 27
 ### A. Translasi Standar (Default `.env` — Advance OFF)
 ```bash
 python3 translate.py --novel <slug_novel> --chapters 1-10
+# atau memaksa seluruh override dimatikan:
+python3 translate.py --novel <slug_novel> --chapters 1-10 --advance off
 ```
 
 ### B. Translasi Advance Otomatis / Rekomendasi (`/v1/models` & Rate Limiter)
 ```bash
 # Cocok untuk provider dengan batas RPM (misal 30 RPM): aman di 27-28 RPM
 python3 translate.py --novel <slug_novel> --chapters 1-20 --advance auto --rpm 27 --workers 2
+# Alias kompatibilitas lama:
+python3 translate.py --novel <slug_novel> --chapters 1-20 --auto-tune --rpm 27 --workers 2
 ```
 
 ### C. Translasi Advance Manual (User Mengatur Sendiri Semua Spek TL)
 ```bash
-python3 translate.py --novel <slug_novel> --chapters 14-18 --advance manual --rpm 27 --chunk-size 80 --single-chapter-max 100 --merge-title --max-tokens 16384 --reasoning-effort minimal --temperature 0.3 --workers 2
+python3 translate.py --novel <slug_novel> --chapters 14-18 --advance manual \
+  --rpm 27 --chunk-size 80 --single-chapter-max 100 --merge-title \
+  --max-tokens 16384 --reasoning-effort minimal --temperature 0.3 --workers 2
 ```
 
-### D. Daftarkan Novel Baru, Append Bab Ongoing, Audit, & Rakit Ulang
+### D. Ekstrak / Terapkan Glosarium Istilah Konsisten
+```bash
+# Ekstrak glosarium otomatis dari bab awal yang sudah di-TL & normalisasi cache
+python3 translate.py --novel <slug_novel> --auto-glossary
+```
+
+### E. Daftarkan Novel Baru, Append Bab Ongoing, Audit, & Rakit Ulang
 ```bash
 # Daftarkan Light Novel multi-volume
 python3 translate.py --add-novel -i "/path/to/vol_06.epub" --series my_ln --volume 6 -sl Japanese -tl Indonesian
@@ -189,7 +276,7 @@ python3 translate.py --novel my_webnovel --build-only --format epub
 
 ## 7. Konfigurasi Global (`.env`)
 
-Salin [.env.example](file:///home/priz/Documents/TL_script_novel/.env.example) menjadi `.env` di root proyek, lalu isi endpoint dan API key Anda:
+Salin [.env.example](.env.example) menjadi `.env` di root proyek, lalu isi endpoint dan API key Anda:
 
 ```ini
 # TIER 1: Primary Model
