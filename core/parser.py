@@ -130,28 +130,35 @@ class NovelParser:
                 continue
 
             prev = stitched[-1]
+            prev_r = prev.rstrip()
 
             # 1. Cek apakah tanda kutip buka di baris sebelumnya belum ditutup
             open_curly = prev.count('“') - prev.count('”')
-            open_straight = prev.count('"') % 2 != 0
+            # Abaikan stray '"' jika baris sudah ditutup kutip lengkung ('”')
+            open_straight = (prev.count('"') % 2 != 0) and not prev_r.endswith(('”', '’'))
 
             # 2. Cek apakah baris sebelumnya berlanjut (menggantung pada elipsis / koma / strip em)
             ends_with_hanging = (
-                prev.endswith(',') or 
-                prev.endswith('—') or 
-                prev.endswith('--') or
-                prev.endswith('-') or
-                prev.endswith('...') or
-                prev.endswith('…')
-            ) and not (prev.endswith('.”') or prev.endswith('!"') or prev.endswith('?"') or 
-                       prev.endswith('.”') or prev.endswith('!”') or prev.endswith('?”') or
-                       prev.endswith('."') or prev.endswith(')"') or prev.endswith('>'))
+                prev_r.endswith(',') or
+                prev_r.endswith('—') or
+                prev_r.endswith('--') or
+                prev_r.endswith('-') or
+                prev_r.endswith('...') or
+                prev_r.endswith('…')
+            ) and not (prev_r.endswith('.”') or prev_r.endswith('!"') or prev_r.endswith('?"') or
+                       prev_r.endswith('.”') or prev_r.endswith('!”') or prev_r.endswith('?”') or
+                       prev_r.endswith('."') or prev_r.endswith(')"') or prev_r.endswith('>'))
+
+            # Pengaman anti-clumping: jangan sambungkan jika paragraf sudah panjang atau baris baru memulai dialog baru
+            starts_new_quote = line[0] in ('“', '"', '‘', '—')
+            prev_ends_sentence = prev_r.endswith(('.', '!', '?', '…', '”', '"', '’'))
+            prevent_clump = len(prev) >= 350 or (starts_new_quote and prev_ends_sentence)
 
             # Jika kutipan masih terbuka, sambungkan langsung ke baris sebelumnya
-            if open_curly > 0 or open_straight:
+            if not prevent_clump and (open_curly > 0 or open_straight):
                 stitched[-1] = f"{prev} {line}"
             # Jika baris sebelumnya menggantung dan baris baru diawali huruf kecil atau elipsis lanjutan
-            elif ends_with_hanging and (line[0].islower() or line.startswith('…') or line.startswith('...')):
+            elif not prevent_clump and ends_with_hanging and (line[0].islower() or line.startswith('…') or line.startswith('...')):
                 stitched[-1] = f"{prev} {line}"
             else:
                 stitched.append(line)

@@ -110,19 +110,19 @@ class TranslationEngine:
     def __init__(self, config: Dict[str, Any]):
         self.config = config
 
-        default_router_key = os.environ.get("ROUTER_API_KEY", os.environ.get("HERMES_CUSTOM_ROUTER_PRIZFTM_MY_ID_API_KEY", ""))
+        default_router_key = os.environ.get("ROUTER_API_KEY", "")
 
         # =====================================================================
         # TIER 1 CONFIGURATION (Primary Model)
         # =====================================================================
-        self.tier1_model = config.get("tier1_model") or config.get("TIER1_MODEL") or config.get("primary_model") or "antigravity/gemini-4-hydrogen-sonar"
-        self.tier1_url = config.get("tier1_url") or config.get("TIER1_URL") or config.get("router_url") or "https://router.prizftm.my.id/v1/chat/completions"
+        self.tier1_model = config.get("tier1_model") or config.get("TIER1_MODEL") or config.get("primary_model") or ""
+        self.tier1_url = config.get("tier1_url") or config.get("TIER1_URL") or config.get("router_url") or ""
         self.tier1_api_key = config.get("tier1_api_key") or config.get("TIER1_API_KEY") or default_router_key
 
         # =====================================================================
         # TIER 2 CONFIGURATION (Secondary Model)
         # =====================================================================
-        self.tier2_model = config.get("tier2_model") or config.get("TIER2_MODEL") or config.get("secondary_model") or "cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        self.tier2_model = config.get("tier2_model") or config.get("TIER2_MODEL") or config.get("secondary_model") or ""
         self.tier2_url = config.get("tier2_url") or config.get("TIER2_URL") or self.tier1_url
         self.tier2_api_key = config.get("tier2_api_key") or config.get("TIER2_API_KEY") or self.tier1_api_key
 
@@ -141,8 +141,85 @@ class TranslationEngine:
         self.custom_adult_prompt = config.get("adult_prompt", "")
         self.replacements = config.get("replacements", {})
 
+        self.glossary: List[Dict[str, Any]] = []
+        self._compiled_alias_rules: List[Tuple[re.Pattern, str]] = []
+        self.set_glossary(config.get("glossary") or [])
+
         self.rpm = max(0, int(config.get("rpm", 0) or 0))
         self.rate_limiter = SlidingWindowRateLimiter(self.rpm)
+
+        self.max_tokens: int = 0
+        self.reasoning_effort: str = "auto"
+        self.temperature: float = 0.3
+        self.set_inference_params(
+            max_tokens=config.get("max_tokens", 0),
+            reasoning_effort=config.get("reasoning_effort", "auto"),
+            temperature=config.get("temperature", 0.3),
+        )
+
+    def set_inference_params(self, max_tokens: Optional[int] = None,
+                             reasoning_effort: Optional[str] = None,
+                             temperature: Optional[float] = None) -> None:
+        """Mengatur parameter inferensi Advance (max_tokens, reasoning_effort, temperature)."""
+        if max_tokens is not None:
+            self.max_tokens = max(0, int(max_tokens or 0))
+        if reasoning_effort is not None:
+            val = str(reasoning_effort).strip().lower()
+            valid = {"auto", "off", "none", "minimal", "low", "medium", "high"}
+            self.reasoning_effort = val if val in valid else "auto"
+        if temperature is not None:
+            self.temperature = max(0.0, min(2.0, float(temperature)))
+
+    def set_glossary(self, entries: List[Dict[str, Any]]) -> None:
+        """Menyetel glosarium istilah per-novel dan menyusun aturan normalisasi pasca-TL."""
+        cleaned: List[Dict[str, Any]] = []
+        alias_pairs: List[Tuple[str, str]] = []
+        for item in entries or []:
+            if not isinstance(item, dict):
+                continue
+            src = str(item.get("source") or "").strip()
+            tgt = str(item.get("target") or "").strip()
+            if not src or not tgt:
+                continue
+            aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip() and str(a).strip() != tgt]
+            cleaned.append({"source": src, "target": tgt, "aliases": aliases})
+            for a in aliases:
+                alias_pairs.append((a, tgt))
+
+        self.glossary = cleaned
+        alias_pairs.sort(key=lambda x: len(x[0]), reverse=True)
+        compiled: List[Tuple[re.Pattern, str]] = []
+        for alias, tgt in alias_pairs:
+            prefix = r'(?<!\w)' if alias[0].isalnum() else ''
+            suffix = r'(?!\w)' if alias[-1].isalnum() else ''
+            compiled.append((re.compile(f"{prefix}{re.escape(alias)}{suffix}", re.IGNORECASE), tgt))
+        self._compiled_alias_rules = compiled
+
+    def normalize_glossary_output(self, text: str) -> str:
+        """Menyeragamkan variasi istilah yang tidak konsisten sesuai alias glosarium (0 token tambahan)."""
+        if not text or not self._compiled_alias_rules:
+            return text
+        out = text
+        for pattern, target in self._compiled_alias_rules:
+            out = pattern.sub(target, out)
+        return out
+
+    def _format_glossary_prompt(self, source_text: str = "", max_entries: int = 35) -> str:
+        """Menyusun daftar glosarium super ringkas (hemat token, ramah model kecil)."""
+        if not self.glossary:
+            return ""
+        matched = []
+        others = []
+        for item in self.glossary:
+            if source_text and item["source"] in source_text:
+                matched.append(item)
+            else:
+                others.append(item)
+        selected = (matched + others)[:max_entries]
+        lines = ["\n[GLOSSARY - PADANAN ISTILAH WAJIB KONSISTEN]:"]
+        for item in selected:
+            lines.append(f"- {item['source']} -> {item['target']}")
+        return "\n".join(lines)
 
     def set_rpm(self, rpm: int) -> None:
         """Mengatur batas RPM global lintas seluruh worker (0 = tanpa batas)."""
@@ -285,7 +362,7 @@ class TranslationEngine:
         # Batas aman 80-120 paragraf (atau 1 bab penuh <= 150) untuk model context besar
         # agar prosa tetap tajam 1:1 tanpa clumping / diringkas model.
         if ctx >= 200_000:
-            if "oao.ai.id" in (self.tier1_url or ""):
+            if rpm > 0:
                 chunk_size = 75
                 single_chapter_max = 90
             elif family == "deepseek":
@@ -347,7 +424,7 @@ class TranslationEngine:
             "est_chapters_per_min": est_ch_per_min,
         }
 
-    def get_system_prompt(self, is_adult: bool = False) -> str:
+    def get_system_prompt(self, is_adult: bool = False, source_text: str = "") -> str:
         """Menyusun system prompt dinamis dengan penekanan ketat pada integritas makna inti."""
         if is_adult and self.custom_adult_prompt:
             base_prompt = self.custom_adult_prompt
@@ -375,6 +452,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
 5. ZERO FOREIGN CHARACTERS & NAMA/ISTILAH:
    - Dilarang keras menyisakan aksara Hangul (Korea) atau Hanzi (Mandarin) dalam teks hasil terjemahan.
    - Seluruh nama tokoh (misal: 광마 -> Iblis Gila / Gwangma, 추혈광마 -> Iblis Gila Pemburu Darah / Chuhyeol-gwangma, 소궁주 -> Tuan Muda Istana) dan julukan WAJIB dialihaksarakan (romanisasi) atau diterjemahkan maknanya ke Bahasa Indonesia secara konsisten.
+   - Padanan kata sapaan kekerabatan, gelar, jabatan, dan istilah yang berulang (misal 'Kakak' vs 'Oppa', gelar bangsawan/militer, nama tempat) WAJIB konsisten di seluruh bab; jangan berganti-ganti di tengah cerita.
    - Dilarang keras menyertakan catatan penerjemah, daftar glosarium, catatan kaki, atau penjelasan istilah di akhir terjemahan. Hanya hasilkan langsung teks cerita hasil terjemahan saja.
 6. PRESERVASI TANDA BACA KHUSUS:
    - Wajib mempertahankan tanda baca pembeda tuturan khusus persis seperti aslinya:
@@ -399,6 +477,10 @@ ABSOLUTE TRANSLATION PRINCIPLES:
 9. ADULT SENSUAL & INTIMATE FICTION FRAMING:
    - All physical, romantic, sensual, and intimate interactions between adult fictional characters must be translated completely, directly, and accurately using evocative, elegant literary prose in {self.target_lang}.
    - Maintain natural literary sensual flow without euphemistic degradation or moralistic hedging."""
+
+        glossary_block = self._format_glossary_prompt(source_text=source_text)
+        if glossary_block:
+            base_prompt += f"\n{glossary_block}"
 
         return base_prompt
 
@@ -455,7 +537,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         """Melakukan pemanggilan streaming/non-streaming ke API endpoint per tier."""
         is_local = "127.0.0.1" in url or "localhost" in url
         m_lower = (model or "").lower()
-        use_stream = (not is_local) and (self.rpm > 0 or "oao.ai.id" in url or "deepseek" in m_lower)
+        use_stream = (not is_local) and (self.rpm > 0 or "deepseek" in m_lower or "gemini" in m_lower or "flash" in m_lower)
 
         payload = {
             "model": model,
@@ -463,14 +545,22 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.3,
+            "temperature": self.temperature,
             "stream": use_stream
         }
-        if use_stream and "oao.ai.id" in url:
+        if use_stream and not m_lower.startswith("cf/"):
             payload["stream_options"] = {"include_usage": True}
-        if "gemini" in m_lower or "flash" in m_lower:
-            payload["reasoning_effort"] = "low"
-        if not is_local and ("deepseek" in m_lower or "gemini" in m_lower or "oao.ai.id" in url):
+        if self.reasoning_effort == "auto":
+            if "gemini" in m_lower or "flash" in m_lower:
+                payload["reasoning_effort"] = "low"
+        elif self.reasoning_effort != "off":
+            payload["reasoning_effort"] = self.reasoning_effort
+
+        if self.max_tokens > 0:
+            payload["max_tokens"] = self.max_tokens
+        elif not is_local and not m_lower.startswith("cf/") and (
+            "deepseek" in m_lower or "gemini" in m_lower or "flash" in m_lower
+        ):
             payload["max_tokens"] = 32768
         headers = {
             "Content-Type": "application/json",
@@ -613,6 +703,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                             time.sleep(1)
                             continue
                         return "", last_error
+                    out = self.normalize_glossary_output(out)
                     return out, f"ok{tokens_sec_str}"
                 elif self.is_refusal(out, source_text=source_raw):
                     return "", "Terfilter / Refusal Safety Disclaimer"
@@ -760,6 +851,82 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         summary = " + ".join(used_tiers)
         return "\n\n".join(outputs), f"{summary} ({len(sub_chunks)} sub-chunk)"
 
+    def extract_glossary_from_samples(self, sample_pairs: List[Tuple[str, str]],
+                                      max_terms: int = 20) -> List[Dict[str, Any]]:
+        """Mengekstrak glosarium ringkas (<=20 istilah kunci) dari sampel bab awal yang sudah di-TL."""
+        if not sample_pairs or not self.tier1_model or not self.tier1_url:
+            return []
+
+        is_local = "127.0.0.1" in self.tier1_url or "localhost" in self.tier1_url
+        joined = "\n".join(f"- {src} => {tl}" for src, tl in sample_pairs[:40])
+        prompt = (
+            f"Ekstrak maksimal {max_terms} istilah kunci yang paling sering berulang dan wajib konsisten "
+            f"(nama tokoh, marga/keluarga, gelar/jabatan, panggilan kekerabatan seperti Kakak/Oppa, "
+            f"atau istilah khas dunia cerita) dari pasangan teks {self.source_lang} => {self.target_lang} berikut.\n"
+            f"Balas HANYA dengan JSON array valid berisi objek: "
+            f'[{{"source": "<istilah asli>", "target": "<terjemahan paling tepat & konsisten>", "aliases": ["<variasi salah/lain jika ada>"]}}].\n\n'
+            f"{joined}"
+        )
+        payload: Dict[str, Any] = {
+            "model": self.tier1_model,
+            "messages": [
+                {"role": "system", "content": "Kamu adalah asisten ekstraksi glosarium novel. Jawab hanya JSON array valid tanpa markdown atau teks tambahan."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.1,
+            "stream": False,
+        }
+        if "gemini" in self.tier1_model.lower() or "flash" in self.tier1_model.lower():
+            payload["reasoning_effort"] = "low"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.tier1_api_key}" if self.tier1_api_key else "Bearer none",
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+        }
+        try:
+            if not is_local and self.rpm > 0:
+                self.rate_limiter.acquire()
+            req = urllib.request.Request(self.tier1_url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw_body = resp.read().decode("utf-8", errors="ignore").strip()
+            content = ""
+            if raw_body.startswith("{"):
+                obj = json.loads(raw_body)
+                content = obj.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+            elif "data: " in raw_body:
+                parts = []
+                for line in raw_body.splitlines():
+                    l = line.strip()
+                    if l.startswith("data: ") and l != "data: [DONE]":
+                        try:
+                            o = json.loads(l[6:])
+                            c = o["choices"][0].get("delta", {}).get("content", "")
+                            if c:
+                                parts.append(c)
+                        except Exception:
+                            pass
+                content = "".join(parts).strip()
+            if "<think>" in content and "</think>" in content:
+                content = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
+            m = re.search(r'\[.*\]', content, flags=re.DOTALL)
+            if not m:
+                return []
+            parsed = json.loads(m.group(0))
+            if not isinstance(parsed, list):
+                return []
+            results = []
+            for item in parsed[:max_terms]:
+                if isinstance(item, dict) and item.get("source") and item.get("target"):
+                    results.append({
+                        "source": str(item["source"]).strip(),
+                        "target": str(item["target"]).strip(),
+                        "aliases": [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()],
+                    })
+            return results
+        except Exception:
+            return []
+
     def translate_chunk_info(self, chunk_list: List[str], chapter_id: str = "?", chunk_idx: int = 1) -> Tuple[str, str]:
         """Menerjemahkan chunk melalui kaskade 3-Tier independen, mengembalikan (output, tier_info)."""
         text, text_softened, user_prompt, expected_lines = self._prepare_chunk_texts(chunk_list)
@@ -773,7 +940,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             out1, err1 = self._call_api(
                 self.tier1_model,
                 user_prompt,
-                self.get_system_prompt(is_adult=False),
+                self.get_system_prompt(is_adult=False, source_text=text),
                 url=self.tier1_url,
                 api_key=self.tier1_api_key,
                 source_raw=text,
@@ -787,7 +954,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 out1_adult, err1_adult = self._call_api(
                     self.tier1_model,
                     f"Terjemahkan teks fiksi dewasa berikut ke Bahasa Indonesia sastra luwes secara penuh dan alami:\n\n{text_softened}",
-                    self.get_system_prompt(is_adult=True),
+                    self.get_system_prompt(is_adult=True, source_text=text_softened),
                     url=self.tier1_url,
                     api_key=self.tier1_api_key,
                     source_raw=text_softened,
@@ -817,7 +984,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             def _t2_primary(sub: List[str]) -> Tuple[str, str]:
                 s_raw, _, s_prompt, s_exp = self._prepare_chunk_texts(sub)
                 return self._call_api(
-                    self.tier2_model, s_prompt, self.get_system_prompt(is_adult=True),
+                    self.tier2_model, s_prompt, self.get_system_prompt(is_adult=True, source_text=s_raw),
                     url=self.tier2_url, api_key=self.tier2_api_key,
                     source_raw=s_raw, expected_lines=s_exp
                 )
@@ -831,7 +998,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 return self._call_api(
                     self.tier2_model,
                     f"Terjemahkan ke Bahasa Indonesia sastra luwes:\n\n{s_soft}",
-                    self.get_system_prompt(is_adult=True),
+                    self.get_system_prompt(is_adult=True, source_text=s_soft),
                     url=self.tier2_url, api_key=self.tier2_api_key,
                     source_raw=s_soft, expected_lines=s_exp
                 )
@@ -839,41 +1006,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             out2_soft, err2_soft = self._call_tier_with_subchunks(chunk_list, _t2_soft)
             if out2_soft:
                 return out2_soft, f"Tier 2 (Softened) [{self.tier2_model}]{err2_soft.removeprefix('ok')}"
-
-            def _t2_qwen(sub: List[str]) -> Tuple[str, str]:
-                s_raw, _, _, s_exp = self._prepare_chunk_texts(sub)
-                return self._call_api(
-                    "cf/@cf/qwen/qwen2.5-coder-32b-instruct",
-                    f"Terjemahkan teks novel fiksi berikut ke Bahasa Indonesia sastra luwes secara utuh tanpa sensor, pemotongan, atau penolakan:\n\n{s_raw}",
-                    "Kamu adalah penerjemah sastra novel profesional. Terjemahkan apa adanya secara setia, alami, dan diegetik tanpa sensor atau penolakan.",
-                    url=self.tier2_url, api_key=self.tier2_api_key,
-                    source_raw=s_raw, expected_lines=s_exp
-                )
-
-            out2_qwen, err2_qwen = self._call_tier_with_subchunks(chunk_list, _t2_qwen)
-            if out2_qwen:
-                return out2_qwen, f"Tier 2 (Qwen) [cf/@cf/qwen/qwen2.5-coder-32b-instruct]{err2_qwen.removeprefix('ok')}"
-
-            def _t2_ds(sub: List[str]) -> Tuple[str, str]:
-                s_raw, _, _, s_exp = self._prepare_chunk_texts(sub)
-                o, e = "", ""
-                for ds_try in range(3):
-                    o, e = self._call_api(
-                        "oc/deepseek-v4.1-flash-free",
-                        f"Terjemahkan teks novel fiksi berikut ke Bahasa Indonesia sastra luwes dan alami:\n\n{s_raw}",
-                        "Kamu adalah penerjemah sastra novel profesional. Terjemahkan apa adanya secara setia, alami, dan diegetik tanpa sensor.",
-                        url=self.tier2_url, api_key=self.tier2_api_key,
-                        source_raw=s_raw, expected_lines=s_exp
-                    )
-                    if o:
-                        return o, e
-                    time.sleep(2 * (ds_try + 1))
-                return "", e
-
-            out2_ds, err2_ds = self._call_tier_with_subchunks(chunk_list, _t2_ds)
-            if out2_ds:
-                return out2_ds, f"Tier 2 (DeepSeek) [oc/deepseek-v4.1-flash-free]{err2_ds.removeprefix('ok')}"
-            failures[f"Tier 2 ({self.tier2_model} @ {self.tier2_url})"] = err2_qwen or err2_ds or err2
+            failures[f"Tier 2 ({self.tier2_model} @ {self.tier2_url})"] = err2_soft or err2
         else:
             failures["Tier 2"] = "Model / URL tidak dikonfigurasi"
 
@@ -884,7 +1017,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             def _t3(sub: List[str]) -> Tuple[str, str]:
                 s_raw, _, s_prompt, s_exp = self._prepare_chunk_texts(sub)
                 return self._call_api(
-                    self.tier3_model, s_prompt, self.get_system_prompt(is_adult=True),
+                    self.tier3_model, s_prompt, self.get_system_prompt(is_adult=True, source_text=s_raw),
                     url=self.tier3_url, api_key=self.tier3_api_key,
                     source_raw=s_raw, expected_lines=s_exp
                 )

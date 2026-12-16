@@ -39,7 +39,7 @@ TL_script_novel/
 ### B. `core/engine.py` (Klien LLM 3-Tier, Rate Limiter, & Auto-Tune)
 * **Kaskade 3-Tier Independen** (masing-masing tier punya `URL`, `API_KEY`, dan `MODEL` terpisah):
   1. **Tier 1 (Primary Model)**: Penerjemah utama cepat & berkualitas sastra. Jika terkena penolakan filter konten (*refusal*), otomatis mencoba ulang sekali dengan *adult framing prompt* (`is_adult=True`).
-  2. **Tier 2 (Secondary Cloud Fallback)**: Dipanggil jika Tier 1 gagal/refusal, lengkap dengan fallback *softened prompt* serta model cadangan (`cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `cf/@cf/qwen/qwen2.5-coder-32b-instruct`, `oc/deepseek-v4.1-flash-free` via URL Tier 2).
+  2. **Tier 2 (Secondary Cloud Fallback)**: Dipanggil jika Tier 1 gagal/refusal, menggunakan model Tier 2 dari `.env` lengkap dengan percobaan ulang *softened prompt* via URL Tier 2.
   3. **Tier 3 (Tertiary / Local LLM Fallback)**: Fallback terakhir ke server lokal (misal LM Studio / Ollama di `http://127.0.0.1:1234/v1/chat/completions`).
 * **Global Rate Limiter (`SlidingWindowRateLimiter`)**:
   * Opsional lewat `--rpm <N>` atau menu TUI `[9]`. Mengatur batas request per menit secara thread-safe menggunakan jendela geser 60 detik lintas seluruh worker pada endpoint remote (endpoint lokal `127.0.0.1`/`localhost` otomatis dilewati).
@@ -104,10 +104,17 @@ Saat fitur opsional diaktifkan (lewat CLI flag maupun menu TUI `[9]`):
 | **`-ch`**, **`--chapters`** | `<range>` | Memilih bab tertentu (contoh: `'1-13'`, `'14-30'`, `'5,12,20-25'`). |
 | **`--build-only`** | *(Flag)* | Merakit ulang EPUB/TXT dari database cache tanpa memanggil AI. |
 | **`-w`**, **`--workers`** | `<angka>` | Override jumlah worker paralel untuk sesi ini. |
+| **`--advance`** | `off`/`auto`/`manual` | Mode Pengaturan Advance: `off` (default `.env`), `auto` (rekomendasi `/v1/models`), atau `manual` (spek diatur user). |
 | **`--rpm`** | `<angka>` | Batas request per menit global lintas seluruh worker (`0` = tanpa batas). |
-| **`--auto-tune`** | *(Flag)* | Baca `/v1/models` untuk optimasi `chunk_size`, hemat request judul, dan penyesuaian worker. |
+| **`--auto-tune`** | *(Flag)* | Alias `--advance auto`: baca `/v1/models` untuk optimasi `chunk_size`, hemat judul, dan worker. |
 | **`--chunk-size`** | `<angka>` | Override jumlah paragraf per chunk untuk sesi ini. |
+| **`--single-chapter-max`** | `<angka>` | Batas paragraf untuk 1 bab = 1 request (`0` = nonaktif, misal `90` / `150`). |
+| **`--merge-title`** / **`--no-merge-title`** | *(Flag)* | Gabung atau pisahkan terjemahan judul bab ke chunk ke-1. |
+| **`--max-tokens`** | `<angka>` | Override batas `max_tokens` output API (`0` = bawaan skrip). |
+| **`--reasoning-effort`** | `auto`/`off`/`none`/`minimal`/`low`/`medium`/`high` | Override parameter `reasoning_effort` API. |
+| **`--temperature`** | `<desimal>` | Override `temperature` model (`0.0`–`2.0`, default `0.3`). |
 | **`--model`** | `<nama>` | Override nama model Tier 1 untuk sesi ini (tidak mengubah `.env`). |
+| **`--auto-glossary`** | *(Flag)* | Ekstrak/perbarui glosarium istilah konsisten per-novel dari bab yang sudah diterjemahkan. |
 | **`--force`** | *(Flag)* | Paksa menerjemahkan ulang bab yang sudah tersimpan di cache. |
 | **`--limit`** | `<angka>` | Batasi jumlah bab yang diproses dalam satu kali eksekusi. |
 | **`-l`**, **`--list-novels`** | *(Flag)* | Menampilkan daftar seluruh novel dan progres di database. |
@@ -122,7 +129,7 @@ Jalankan tanpa argumen atau dengan `-m`:
 ```bash
 python3 translate.py
 # atau langsung membuka novel tertentu di TUI (bisa dikombinasikan dengan flag sesi):
-python3 translate.py -n <slug_novel> --menu --rpm 28 --auto-tune
+python3 translate.py -n <slug_novel> --menu --advance auto --rpm 27
 ```
 
 * **Level 1 (`Library Manager`)**: Daftar seluruh novel (`📖` Web Novel flat dan `📚` Serial Light Novel per grup), `[A]` Tambah Novel Baru, `[0]` Keluar.
@@ -136,27 +143,28 @@ python3 translate.py -n <slug_novel> --menu --rpm 28 --auto-tune
   * `[6]` Ekspor Berkas Hasil Terjemahan (`EPUB 3`, `TXT`, atau keduanya)
   * `[7]` Atur Jumlah Worker Paralel
   * `[8]` Tambah Bab Baru / Lanjutan (*Ongoing Append*)
-  * `[9]` **Pengaturan Engine & Performa Sesi** (ubah batas RPM global, nyalakan/matikan Auto-Tune dengan pratinjau metadata `/v1/models` & estimasi bab/menit, ubah `chunk_size` sementara, atau ganti model Tier 1 sementara tanpa menyentuh `.env`)
+  * `[9]` **Pengaturan Advance Sesi** (pilih `OFF` / `Otomatis Rekomendasi /v1/models` / `Manual` untuk mengatur `RPM`, `Chunk Size`, `1 Bab = 1 Req`, `Hemat Judul`, `Max Tokens`, `Reasoning Effort`, `Temperature`, `Workers`, dan `Model Tier 1` tanpa menyentuh `.env`)
+  * `[G]` **Kelola Glosarium Istilah Novel** (tambah/edit/ekstrak otomatis istilah berulang + normalisasi 0-token agar nama/gelar/sapaan konsisten di seluruh bab)
   * `[0]` Kembali ke Library
 
 ---
 
 ## 6. Contoh Perintah Headless CLI
 
-### A. Translasi Standar (Default `.env`)
+### A. Translasi Standar (Default `.env` — Advance OFF)
 ```bash
 python3 translate.py --novel <slug_novel> --chapters 1-10
 ```
 
-### B. Translasi dengan Rate Limiter & Auto-Tune
+### B. Translasi Advance Otomatis / Rekomendasi (`/v1/models` & Rate Limiter)
 ```bash
 # Cocok untuk provider dengan batas RPM (misal 30 RPM): aman di 27-28 RPM
-python3 translate.py --novel <slug_novel> --chapters 1-20 --rpm 28 --auto-tune --workers 2
+python3 translate.py --novel <slug_novel> --chapters 1-20 --advance auto --rpm 27 --workers 2
 ```
 
-### C. Override Manual Sementara Tanpa Edit `.env`
+### C. Translasi Advance Manual (User Mengatur Sendiri Semua Spek TL)
 ```bash
-python3 translate.py --novel <slug_novel> --chapters 14-18 --rpm 28 --chunk-size 80 --model gemini-3.7-flash
+python3 translate.py --novel <slug_novel> --chapters 14-18 --advance manual --rpm 27 --chunk-size 80 --single-chapter-max 100 --merge-title --max-tokens 16384 --reasoning-effort minimal --temperature 0.3 --workers 2
 ```
 
 ### D. Daftarkan Novel Baru, Append Bab Ongoing, Audit, & Rakit Ulang
@@ -185,12 +193,12 @@ Salin [.env.example](file:///home/priz/Documents/TL_script_novel/.env.example) m
 
 ```ini
 # TIER 1: Primary Model
-TIER1_MODEL=gemini-3.7-flash
+TIER1_MODEL=your_primary_model_here
 TIER1_URL=https://api.example-router.com/v1/chat/completions
 TIER1_API_KEY=your_tier1_api_key_here
 
 # TIER 2: Secondary Fallback (untuk refusal / failover cloud)
-TIER2_MODEL=cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast
+TIER2_MODEL=your_secondary_uncensored_model_here
 TIER2_URL=https://api.example-router.com/v1/chat/completions
 TIER2_API_KEY=your_tier2_api_key_here
 

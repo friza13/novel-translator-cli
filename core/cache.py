@@ -64,6 +64,17 @@ class NovelCache:
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # 3. Tabel Glossaries (Konsistensi Istilah Ringkas Per-Novel)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS glossaries (
+                    novel_slug TEXT,
+                    source_term TEXT,
+                    target_term TEXT,
+                    aliases TEXT DEFAULT '[]',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (novel_slug, source_term)
+                )
+            """)
             conn.commit()
 
     # =========================================================================
@@ -207,6 +218,98 @@ class NovelCache:
                 "total_raw_chapters": row[9],
                 "total_raw_paragraphs": row[10]
             }
+
+    # =========================================================================
+    # GLOSSARY MANAGEMENT METHODS (KONSISTENSI ISTILAH PER-NOVEL)
+    # =========================================================================
+    def get_glossary(self, slug: str = "") -> List[Dict[str, Any]]:
+        """Mengambil daftar istilah glosarium untuk novel aktif."""
+        target_slug = slug if slug else self.novel_slug
+        if not target_slug:
+            return []
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT source_term, target_term, aliases FROM glossaries "
+                "WHERE novel_slug = ? ORDER BY updated_at ASC, source_term ASC",
+                (target_slug,)
+            )
+            entries: List[Dict[str, Any]] = []
+            for src, tgt, aliases_raw in cur.fetchall():
+                try:
+                    aliases = json.loads(aliases_raw) if aliases_raw else []
+                    if not isinstance(aliases, list):
+                        aliases = []
+                except Exception:
+                    aliases = []
+                if src and tgt:
+                    entries.append({
+                        "source": src,
+                        "target": tgt,
+                        "aliases": [str(a).strip() for a in aliases if str(a).strip()],
+                    })
+            return entries
+
+    def set_glossary_entry(self, source_term: str, target_term: str,
+                           aliases: Optional[List[str]] = None, slug: str = "") -> None:
+        """Menyimpan atau memperbarui satu entri glosarium per-novel."""
+        target_slug = slug if slug else self.novel_slug
+        src = (source_term or "").strip()
+        tgt = (target_term or "").strip()
+        if not target_slug or not src or not tgt:
+            return
+        clean_aliases = []
+        for a in (aliases or []):
+            a_s = str(a).strip()
+            if a_s and a_s != tgt and a_s not in clean_aliases:
+                clean_aliases.append(a_s)
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT OR REPLACE INTO glossaries (novel_slug, source_term, target_term, aliases, updated_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """, (target_slug, src, tgt, json.dumps(clean_aliases, ensure_ascii=False)))
+            conn.commit()
+
+    def set_glossary(self, entries: List[Dict[str, Any]], merge: bool = True, slug: str = "") -> None:
+        """Menyimpan sekumpulan entri glosarium untuk novel aktif."""
+        target_slug = slug if slug else self.novel_slug
+        if not target_slug:
+            return
+        if not merge:
+            self.clear_glossary(slug=target_slug)
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            src = str(item.get("source") or "").strip()
+            tgt = str(item.get("target") or "").strip()
+            aliases = item.get("aliases") or []
+            if src and tgt:
+                self.set_glossary_entry(src, tgt, aliases=aliases, slug=target_slug)
+
+    def delete_glossary_entry(self, source_term: str, slug: str = "") -> bool:
+        """Menghapus satu entri glosarium berdasarkan source_term."""
+        target_slug = slug if slug else self.novel_slug
+        if not target_slug or not source_term:
+            return False
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM glossaries WHERE novel_slug = ? AND source_term = ?",
+                (target_slug, source_term.strip())
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def clear_glossary(self, slug: str = "") -> None:
+        """Menghapus seluruh glosarium untuk novel aktif."""
+        target_slug = slug if slug else self.novel_slug
+        if not target_slug:
+            return
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM glossaries WHERE novel_slug = ?", (target_slug,))
+            conn.commit()
 
     @classmethod
     def list_all_novels(cls, db_path: str = DEFAULT_DB_PATH) -> List[Dict[str, Any]]:
