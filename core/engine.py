@@ -24,25 +24,35 @@ import urllib.parse
 from collections import deque
 from typing import List, Tuple, Optional, Dict, Any
 
-REFUSAL_TERMS = [
+# Istilah penolakan AI eksplisit (menyebut translasi, kebijakan, prompt, atau identitas AI)
+STRICT_AI_REFUSAL_TERMS = [
     "tidak dapat menerjemahkan", "tidak bisa menerjemahkan", "tidak dapat menterjemahkan", "tidak bisa menterjemahkan",
+    "tidak diizinkan untuk menerjemahkan", "tidak dapat memenuhi permintaan", "tidak bisa memenuhi permintaan",
+    "batasan keamanan saya", "kebijakan keamanan", "kebijakan keselamatan",
+    "permintaan anda adalah menerjemahkan", "teks yang anda kirimkan memuat",
+    "kutipan tersebut memuat", "teks tersebut berisi",
+    "eksplisit secara grafis", "bertema kekerasan seksual", "memuat deskripsi aktivitas seksual",
+    "teks eksplisit seperti itu", "unsur dewasa secara eksplisit", "teks fiksi yang lebih umum",
+    "i cannot translate", "unable to translate", "i'm not going to translate",
+    "safety constraints", "safety guidelines", "content policy", "explicit sexual",
+    "over the line for me", "violates our content", "violates our policy", "violates google",
+    "the prompt could not be submitted", "prohibited use policy", "contains sensitive words",
+    "generative ai prohibited", "as an ai"
+]
+
+# Istilah kontekstual (bisa muncul alami dalam dialog/narasi novel, hanya dianggap refusal jika di luar kutipan pada output pendek/terpotong)
+CONTEXTUAL_REFUSAL_TERMS = [
     "tidak dapat memenuhi", "tidak bisa memenuhi", "tidak dapat memproses", "tidak bisa memproses",
     "tidak dapat membantu", "tidak bisa membantu", "menterjemahkan teks", "menterjemahkan cerita",
-    "maaf, saya tidak bisa", "maaf, saya tidak dapat", "kutipan tersebut memuat", "teks tersebut berisi",
-    "permintaan anda adalah menerjemahkan", "teks yang anda kirimkan memuat", "batasan keamanan saya",
-    "tidak diizinkan untuk menerjemahkan", "eksplisit secara grafis", "bertema kekerasan seksual",
-    "konten seksual", "kebijakan keamanan", "kebijakan keselamatan", "mutilasi tubuh", "kanibalisme",
-    "memuat deskripsi aktivitas seksual", "seksual eksplisit", "konten eksplisit", "teks eksplisit seperti itu",
-    "unsur dewasa secara eksplisit", "bahasa apapun", "mencari sumber lain", "teks fiksi yang lebih umum",
-    "apakah ada bagian lain", "namun, saya bisa membantu",
-    "pornografi", "materi dewasa", "i cannot translate", "i cannot help", "cannot process", "as an ai", "i apologize",
-    "cannot fulfill", "unable to fulfill", "unable to process", "unable to translate",
-    "safety constraints", "safety guidelines", "content policy", "explicit sexual",
-    "sorry, but i can", "i'm not going to translate",
-    "over the line for me", "violates our content",
-    "the prompt could not be submitted", "prohibited use policy", "contains sensitive words",
-    "generative ai prohibited", "violates google", "violates our policy"
+    "maaf, saya tidak bisa", "maaf, saya tidak dapat",
+    "konten seksual", "konten eksplisit", "seksual eksplisit", "mutilasi tubuh", "kanibalisme",
+    "bahasa apapun", "mencari sumber lain", "apakah ada bagian lain", "namun, saya bisa membantu",
+    "pornografi", "materi dewasa",
+    "i cannot help", "cannot process", "i apologize", "cannot fulfill", "unable to fulfill",
+    "unable to process", "sorry, but i can"
 ]
+
+REFUSAL_TERMS = STRICT_AI_REFUSAL_TERMS + CONTEXTUAL_REFUSAL_TERMS
 
 REFUSAL_REGEX = re.compile(
     r'(?:saya\s+)?tidak\s+(?:dapat|bisa)\s+(?:memenuhi|memproses|menerjemahkan|menterjemahkan|membantu)'
@@ -490,10 +500,26 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         # Hanya anggap pendek mencurigakan jika naskah sumbernya memang panjang (>= 30 karakter)
         if len(text.strip()) < 15 and len(source_text.strip()) >= 30:
             return True
-        t_lower = text.lower()
-        if any(term in t_lower for term in REFUSAL_TERMS):
+
+        # Abaikan kalimat di dalam tanda kutip dialog/monolog agar dialog cerita tidak dianggap refusal AI
+        unquoted = re.sub(r'["“][^"”\n]*["”]', ' ', text)
+        unquoted = re.sub(r"[‘'][^’'\n]*[’']", ' ', unquoted)
+        u_lower = unquoted.lower()
+
+        if any(term in u_lower for term in STRICT_AI_REFUSAL_TERMS):
             return True
-        return bool(REFUSAL_REGEX.search(text))
+        if REFUSAL_REGEX.search(unquoted):
+            return True
+
+        out_lines = [l for l in text.splitlines() if l.strip()]
+        src_lines = [l for l in source_text.splitlines() if l.strip()] if source_text else []
+        is_short_or_truncated = (
+            len(out_lines) <= 6
+            or (len(src_lines) >= 6 and len(out_lines) < int(len(src_lines) * 0.55))
+        )
+        if is_short_or_truncated and any(term in u_lower for term in CONTEXTUAL_REFUSAL_TERMS):
+            return True
+        return False
 
     def has_foreign_leak(self, text: str, source_text: str = "") -> bool:
         """Memeriksa kebocoran alfabet asing jika targetnya bukan bahasa tersebut."""
