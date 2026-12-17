@@ -196,6 +196,9 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
         if raw_count > 0 and (tl_count / raw_count) < 0.38:
             ch_issues.append(f"Teks terpotong ({tl_count}/{raw_count} paras)")
 
+        if paras and raw_paras and auditor_engine.has_truncated_ending(paras[-1], raw_paras[-1]):
+            ch_issues.append("Teks terpotong di akhir paragraf")
+
         if ch_issues:
             issues_found.append((idx, ch_id, cached.get("title", f"Bab {idx}"), ch_issues))
 

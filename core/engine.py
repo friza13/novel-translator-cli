@@ -609,10 +609,11 @@ ABSOLUTE TRANSLATION PRINCIPLES:
 
         if self.max_tokens > 0:
             payload["max_tokens"] = self.max_tokens
-        elif not is_local and not m_lower.startswith("cf/") and (
-            "deepseek" in m_lower or "gemini" in m_lower or "flash" in m_lower
-        ):
-            payload["max_tokens"] = 32768
+        elif not is_local:
+            if m_lower.startswith("cf/"):
+                payload["max_tokens"] = 4096
+            elif "deepseek" in m_lower or "gemini" in m_lower or "flash" in m_lower:
+                payload["max_tokens"] = 32768
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}" if api_key else "Bearer none",
@@ -637,6 +638,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 out = ""
                 tokens_sec_str = ""
                 completion_tokens = 0
+                finish_reason = ""
                 timings: Dict[str, Any] = {}
 
                 with urllib.request.urlopen(req, timeout=timeout_val) as resp:
@@ -667,6 +669,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                                     timings = obj["timings"]
                                 ch = obj.get("choices") or []
                                 if ch:
+                                    if ch[0].get("finish_reason"):
+                                        finish_reason = str(ch[0].get("finish_reason")).lower()
                                     delta_c = _coerce_text((ch[0].get("delta") or {}).get("content"))
                                     if delta_c:
                                         res_chunks.append(delta_c)
@@ -687,6 +691,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                             clean_json_str = clean_json_str.split("data: [DONE]")[0].strip()
                         resp_json, _ = json.JSONDecoder().raw_decode(clean_json_str)
                         ch0 = (resp_json.get("choices") or [{}])[0] or {}
+                        if ch0.get("finish_reason"):
+                            finish_reason = str(ch0.get("finish_reason")).lower()
                         out = _coerce_text((ch0.get("message") or {}).get("content")).strip()
                         usage = resp_json.get("usage", {})
                         completion_tokens = int(usage.get("completion_tokens", 0) or 0)
@@ -704,6 +710,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                                     completion_tokens = int(obj["usage"]["completion_tokens"])
                                 ch = obj.get("choices") or []
                                 if ch:
+                                    if ch[0].get("finish_reason"):
+                                        finish_reason = str(ch[0].get("finish_reason")).lower()
                                     c = _coerce_text((ch[0].get("delta") or {}).get("content"))
                                     if c:
                                         res.append(c)
@@ -742,8 +750,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 out = re.sub(r'(?i)\n*(?:\*\*|###)?\s*(?:catatan(?:\s+istilah|\s+penerjemah|\s+tambahan)?|glosarium|translator[\'’]?s?\s*notes?):.*$', '', out, flags=re.DOTALL).strip()
 
                 out_lower = out.lower()
-                if "no visible answer was produced" in out_lower or "hit its output-token limit" in out_lower:
-                    last_error = "Reasoning melebihi batas max_tokens (no visible answer)"
+                if finish_reason == "length" or "no visible answer was produced" in out_lower or "hit its output-token limit" in out_lower:
+                    last_error = "Output terpotong batas token (finish_reason=length)" if finish_reason == "length" else "Reasoning melebihi batas max_tokens (no visible answer)"
                     if attempt < max_attempts - 1:
                         time.sleep(1)
                         continue
@@ -817,6 +825,20 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         return "", last_error
 
     @staticmethod
+    def has_truncated_ending(out_last: str, src_last: str = "") -> bool:
+        """Mendeteksi baris terakhir terjemahan yang terputus di tengah kata atau kutipan tak tertutup."""
+        ol = (out_last or "").strip()
+        sl = (src_last or "").strip()
+        if not ol:
+            return False
+        if sl and sl[-1] not in ".!?…" + "\"”’')]}~*":
+            return False
+        if not ol[-1].isalpha():
+            return False
+        unclosed_quote = (ol.count('"') % 2 == 1) or (ol.count("“") > ol.count("”"))
+        return unclosed_quote or len(ol) >= 20
+
+    @staticmethod
     def _detect_output_anomaly(out_text: str, expected_lines: int, source_raw: str = "") -> str:
         """Mendeteksi output terpotong, duplikasi stream, loop berulang, atau clumping parah."""
         lines = [l.strip() for l in out_text.splitlines() if l.strip()]
@@ -843,7 +865,11 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             if actual > max_ok:
                 return f"Anomali duplikasi output ({actual}/{expected_lines} paragraf)"
 
-        max_src_p = max((len(p) for p in source_raw.split("\n\n") if p.strip()), default=0) if source_raw else 0
+        src_lines = [p.strip() for p in source_raw.split("\n\n") if p.strip()] if source_raw else []
+        if lines and TranslationEngine.has_truncated_ending(lines[-1], src_lines[-1] if src_lines else ""):
+            return "Output terpotong di tengah kalimat akhir"
+
+        max_src_p = max((len(p) for p in src_lines), default=0) if src_lines else 0
         max_out_p = max((len(l) for l in lines), default=0)
         if max_out_p > max(2000, max_src_p * 4):
             return f"Anomali clumping paragraf raksasa ({max_out_p} karakter)"
