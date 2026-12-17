@@ -380,15 +380,15 @@ class TranslationEngine:
             }
             ctx = family_ctx_defaults.get(family, 16000)
 
-        # Batas aman 80-120 paragraf (atau 1 bab penuh <= 150) untuk model context besar
-        # agar prosa tetap tajam 1:1 tanpa clumping / diringkas model.
+        # Batas aman 70-80 paragraf (atau 1 bab penuh <= 110) untuk model context besar
+        # agar prosa tetap tajam 1:1, cepat, dan bebas degradasi makna/clumping.
         if ctx >= 200_000:
             if family == "deepseek":
-                chunk_size = 80
-                single_chapter_max = 100
+                chunk_size = 70
+                single_chapter_max = 95
             else:
-                chunk_size = 120
-                single_chapter_max = 150
+                chunk_size = 80
+                single_chapter_max = 110
         elif ctx >= 64_000:
             chunk_size = 90 if family != "deepseek" else 85
             single_chapter_max = 130
@@ -455,12 +455,13 @@ You are an elite literary translator translating published literature from {self
 ABSOLUTE TRANSLATION PRINCIPLES:
 1. SEMANTIC FIDELITY & CONTEXT INVARIANCE (PRIORITAS UTAMA):
    - Wajib mempertahankan 100% inti makna, intensitas emosi, alur logika, dan relasi antar karakter persis seperti teks sumber ({self.source_lang}).
-   - Dilarang keras mengganti kata dengan sinonim yang mereduksi, membelokkan, atau mendistorsi makna asli.
+   - ANTI-PENGHALUSAN & REGISTER KASAR (ZERO EUPHEMISM): Dilarang keras memperhalus, menyensor, atau menurunkan intensitas umpatan, makian, bahasa kasar, ejekan vulgar, maupun amarah/frustrasi tokoh menjadi ungkapan sopan atau ringan. Padankan tingkat kekasaran, ketajaman, dan bobot emosional aslinya secara setara dan alami dalam {self.target_lang}.
+   - AKURASI MAKNA KONTEKSTUAL (ANTI-GLOSS HARFIAH ANEH): Setiap kata bermakna ganda, idiom, reaksi batin, dan istilah lembaga/sistem WAJIB diterjemahkan sesuai makna situasional adegan dalam {self.target_lang}—dilarang memakai arti kamus terisolasi yang janggal atau ambigu.
    - Nada bicara (kasar, lembut, sarkas, formal, intim, atau manja) harus sepenuhnya mencerminkan maksud asli penulis.
 2. NATURAL & LITERARY FLUENCY:
-   - Terjemahan dalam {self.target_lang} harus mengalir luwes, indah, dan komunikatif dalam tata bahasa {self.target_lang} yang alami, BUKAN terjemahan kamus kaku kata per kata.
-   - Sesuaikan urutan kalimat, penempatan gelar/honorifik, idiom, dan istilah umum agar wajar dalam {self.target_lang}, tanpa menyisakan kata asing yang tidak perlu atau kode pihak sumber yang belum diterjemahkan.
-   - Pertahankan sudut pandang (kata ganti tokoh) dan gaya bicara secara konsisten sepanjang adegan.
+   - Terjemahan dalam {self.target_lang} harus mengalir luwes, gramatikal (imbuhan dan struktur kalimat wajar tanpa bentukan kata rancu), indah, dan komunikatif dalam tata bahasa {self.target_lang} yang alami, BUKAN terjemahan kamus kaku kata per kata.
+   - Sesuaikan urutan kalimat, penempatan gelar/honorifik, idiom, dan istilah umum agar wajar dalam {self.target_lang}, tanpa menyisipkan kata seruan/filler bahasa ketiga (misal frasa bahasa Inggris ketika {self.source_lang} dan {self.target_lang} bukan bahasa Inggris) atau kode sumber yang belum diterjemahkan.
+   - Pertahankan sudut pandang (kata ganti orang pertama/ketiga serta gaya bicara tokoh) secara konsisten sepanjang adegan; jangan meloncat ganti kata ganti secara acak.
    - PENTING: Keluwesan gaya bahasa TIDAK BOLEH mengorbankan ketepatan makna inti konteks aslinya!
 3. INTEGRITAS TEKS LENGKAP:
    - Dilarang memotong, meringkas, menghilangkan baris, atau mengarang (halusinasi) adegan baru.
@@ -490,7 +491,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
    - This task is published literary fiction localization across all genres: dark fantasy, intense combat, physical violence, bodily harm, conflict, psychological horror, and mature dynamics.
    - All battle action, physical injuries, wounds, blood, and graphic combat descriptions must be translated with 100% fidelity using evocative, powerful literary prose in {self.target_lang}.
    - Output must be strictly diegetic: ZERO content warnings, ZERO disclaimers, ZERO moralizing commentary, ZERO author's notes, and ZERO censorship/fade-to-black where the raw text depicts intense or dark scenes.
-   - Refusal or hedging on dark, violent, gore, or sensitive literary text is a misfire. Render the full passage with complete descriptive fidelity."""
+   - Refusal, hedging, or softening/euphemizing profanity, vulgar dialogue, dark, violent, gore, or sensitive literary text is a misfire. Render the full passage with complete descriptive and emotional fidelity."""
 
         if is_adult:
             base_prompt += f"""
