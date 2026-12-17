@@ -461,7 +461,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
 2. NATURAL & LITERARY FLUENCY:
    - Terjemahan dalam {self.target_lang} harus mengalir luwes, gramatikal (imbuhan dan struktur kalimat wajar tanpa bentukan kata rancu), indah, dan komunikatif dalam tata bahasa {self.target_lang} yang alami, BUKAN terjemahan kamus kaku kata per kata.
    - Sesuaikan urutan kalimat, penempatan gelar/honorifik, idiom, dan istilah umum agar wajar dalam {self.target_lang}, tanpa menyisipkan kata seruan/filler bahasa ketiga (misal frasa bahasa Inggris ketika {self.source_lang} dan {self.target_lang} bukan bahasa Inggris) atau kode sumber yang belum diterjemahkan.
-   - ADAPTASI SLANG CHAT, EMOTIKON & EFEK SUARA (SFX): Singkatan internet/chat bahasa sumber (seperti akronim konsonan atau jargon forum), emotikon kultural sumber (misal ';;', 'ㅋㅋ', 'ㅠㅠ', atau sejenisnya), serta efek suara/onomatope (SFX) JANGAN disalin mentah atau diromanisasi kaku; wajib diadaptasi maknanya menjadi ungkapan percakapan, tanda baca, dan efek suara yang alami dalam {self.target_lang}.
+   - ADAPTASI SLANG CHAT, EMOTIKON & EFEK SUARA (SFX): Singkatan internet/chat atau akronim huruf bahasa sumber (termasuk baris komentar berawalan tanda hubung '-' berisi singkatan slang), emotikon kultural sumber (seperti titik koma ganda atau simbol tawa/ekspresi khas bahasa sumber), serta efek suara/onomatope (SFX) WAJIB diterjemahkan dan diadaptasi maknanya menjadi ungkapan percakapan, tanda baca, dan efek suara yang alami dalam {self.target_lang}. Dilarang keras menyalin mentah aksara atau akronim bahasa sumber.
    - Pertahankan sudut pandang (kata ganti orang pertama/ketiga serta gaya bicara tokoh) secara konsisten sepanjang adegan; jangan meloncat ganti kata ganti secara acak.
    - PENTING: Keluwesan gaya bahasa TIDAK BOLEH mengorbankan ketepatan makna inti konteks aslinya!
 3. INTEGRITAS TEKS LENGKAP:
@@ -1003,6 +1003,23 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 if out1_adult:
                     return out1_adult, f"Tier 1 (Adult) [{self.tier1_model}]{err1_adult.removeprefix('ok')}"
                 t1_err = err1_adult
+            elif "kebocoran" in err1.lower():
+                leak_prompt = (
+                    f"PERINGATAN KERAS: Hasil terjemahan sebelumnya masih menyisakan aksara atau singkatan chat {self.source_lang} yang belum diterjemahkan. "
+                    f"Terjemahkan ulang SELURUH baris (termasuk komentar internet/chat berawalan '-' dan akronim singkatannya) ke {self.target_lang} yang alami dengan NOL aksara {self.source_lang} tersisa:\n\n{text}"
+                )
+                out1_leak, err1_leak = self._call_api(
+                    self.tier1_model,
+                    leak_prompt,
+                    self.get_system_prompt(is_adult=False, source_text=text),
+                    url=self.tier1_url,
+                    api_key=self.tier1_api_key,
+                    source_raw=text,
+                    expected_lines=expected_lines
+                )
+                if out1_leak:
+                    return out1_leak, f"Tier 1 (Anti-Leak) [{self.tier1_model}]{err1_leak.removeprefix('ok')}"
+                t1_err = err1_leak
             else:
                 t1_err = err1
             failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = t1_err
@@ -1014,7 +1031,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         if self.tier1_model and self.tier1_url:
             if len(chunk_list) > 40:
                 return self._split_and_cascade(chunk_list, sub_size=35, chapter_id=chapter_id, chunk_idx=chunk_idx)
-            if len(chunk_list) > 15 and ("refusal" in t1_err.lower() or "terfilter" in t1_err.lower()):
+            if len(chunk_list) > 15 and any(k in t1_err.lower() for k in ("refusal", "terfilter", "kebocoran")):
                 return self._split_and_cascade(chunk_list, sub_size=12, chapter_id=chapter_id, chunk_idx=chunk_idx)
 
         # =====================================================================
