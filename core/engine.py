@@ -24,6 +24,17 @@ import urllib.parse
 from collections import deque
 from typing import List, Tuple, Optional, Dict, Any
 
+
+def _coerce_text(val: Any) -> str:
+    """Normalisasi payload konten LLM (str, int/float, list, atau None) menjadi str aman."""
+    if val is None:
+        return ""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return "".join(_coerce_text(p.get("text") if isinstance(p, dict) else p) for p in val)
+    return str(val)
+
 # Istilah penolakan AI eksplisit (menyebut translasi, kebijakan, prompt, atau identitas AI)
 STRICT_AI_REFUSAL_TERMS = [
     "tidak dapat menerjemahkan", "tidak bisa menerjemahkan", "tidak dapat menterjemahkan", "tidak bisa menterjemahkan",
@@ -641,7 +652,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                                     timings = obj["timings"]
                                 ch = obj.get("choices") or []
                                 if ch:
-                                    delta_c = (ch[0].get("delta") or {}).get("content", "")
+                                    delta_c = _coerce_text((ch[0].get("delta") or {}).get("content"))
                                     if delta_c:
                                         res_chunks.append(delta_c)
                         if is_plain_json:
@@ -660,7 +671,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                         if "data: [DONE]" in clean_json_str:
                             clean_json_str = clean_json_str.split("data: [DONE]")[0].strip()
                         resp_json, _ = json.JSONDecoder().raw_decode(clean_json_str)
-                        out = resp_json.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                        ch0 = (resp_json.get("choices") or [{}])[0] or {}
+                        out = _coerce_text((ch0.get("message") or {}).get("content")).strip()
                         usage = resp_json.get("usage", {})
                         completion_tokens = int(usage.get("completion_tokens", 0) or 0)
                         timings = resp_json.get("timings", {}) or {}
@@ -675,9 +687,11 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                                 obj = json.loads(l[6:])
                                 if isinstance(obj.get("usage"), dict) and obj["usage"].get("completion_tokens"):
                                     completion_tokens = int(obj["usage"]["completion_tokens"])
-                                c = obj["choices"][0].get("delta", {}).get("content", "")
-                                if c:
-                                    res.append(c)
+                                ch = obj.get("choices") or []
+                                if ch:
+                                    c = _coerce_text((ch[0].get("delta") or {}).get("content"))
+                                    if c:
+                                        res.append(c)
                             except Exception:
                                 pass
                     out = "".join(res).strip()
@@ -918,7 +932,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             content = ""
             if raw_body.startswith("{"):
                 obj = json.loads(raw_body)
-                content = obj.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                ch0 = (obj.get("choices") or [{}])[0] or {}
+                content = _coerce_text((ch0.get("message") or {}).get("content")).strip()
             elif "data: " in raw_body:
                 parts = []
                 for line in raw_body.splitlines():
@@ -926,9 +941,11 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                     if l.startswith("data: ") and l != "data: [DONE]":
                         try:
                             o = json.loads(l[6:])
-                            c = o["choices"][0].get("delta", {}).get("content", "")
-                            if c:
-                                parts.append(c)
+                            ch = o.get("choices") or []
+                            if ch:
+                                c = _coerce_text((ch[0].get("delta") or {}).get("content"))
+                                if c:
+                                    parts.append(c)
                         except Exception:
                             pass
                 content = "".join(parts).strip()
