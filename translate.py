@@ -159,6 +159,7 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
 
     tgt_lower = tgt_lang.lower()
     check_latin_target = tgt_lower in ["indonesian", "english", "french", "german", "spanish", "id", "en", "fr"]
+    auditor_engine = TranslationEngine({"target_lang": tgt_lang})
 
     issues_found = []
     for idx, ch in enumerate(raw_chapters, 1):
@@ -167,16 +168,16 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
         if not cached or not cached.get("paragraphs"):
             continue
 
-        raw_count = len(ch.get("paragraphs", []))
+        raw_paras = ch.get("paragraphs", [])
+        raw_count = len(raw_paras)
         paras = cached.get("paragraphs", [])
         tl_count = len(paras)
-        full_text = "\n".join(paras).lower()
+        raw_joined = "\n".join(paras)
+        full_text = raw_joined.lower()
 
         ch_issues = []
-        for r in REFUSAL_TERMS:
-            if r in full_text:
-                ch_issues.append(f"AI Refusal ('{r}')")
-                break
+        if auditor_engine.is_refusal(raw_joined, "\n".join(raw_paras)):
+            ch_issues.append("AI Refusal")
 
         if check_latin_target:
             if re.search(r'[\u4e00-\u9fff]', full_text):
