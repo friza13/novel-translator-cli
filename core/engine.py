@@ -1042,8 +1042,11 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             if out1:
                 return out1, f"Tier 1 [{self.tier1_model}]{err1.removeprefix('ok')}"
 
+            t1_err = err1
+            used_softened = False
             # Coba adult prompt pada Tier 1 jika ditolak filter
-            if "refusal" in err1.lower() or "terfilter" in err1.lower():
+            if "refusal" in t1_err.lower() or "terfilter" in t1_err.lower():
+                used_softened = True
                 out1_adult, err1_adult = self._call_api(
                     self.tier1_model,
                     f"Terjemahkan teks fiksi dewasa berikut ke Bahasa Indonesia sastra luwes secara penuh dan alami:\n\n{text_softened}",
@@ -1056,26 +1059,26 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 if out1_adult:
                     return out1_adult, f"Tier 1 (Adult) [{self.tier1_model}]{err1_adult.removeprefix('ok')}"
                 t1_err = err1_adult
-            elif "kebocoran" in err1.lower():
+
+            if "kebocoran" in t1_err.lower():
+                leak_src = text_softened if used_softened else text
                 leak_prompt = (
                     f"PERINGATAN KERAS: Hasil terjemahan sebelumnya masih menyisakan aksara, nama tokoh, efek suara, atau singkatan {self.source_lang} yang belum diterjemahkan. "
                     f"Terjemahkan ulang SELURUH baris (termasuk seluruh nama tokoh, efek suara/onomatope, dan komentar internet/singkatan chat) ke {self.target_lang} yang alami dengan NOL aksara {self.source_lang} tersisa. "
-                    f"Tulis HANYA hasil terjemahan akhirnya saja tanpa mengutip ulang teks {self.source_lang} (DILARANG menulis format 'teks_asli -> terjemahan' atau catatan penjelasan):\n\n{text}"
+                    f"Tulis HANYA hasil terjemahan akhirnya saja tanpa mengutip ulang teks {self.source_lang} (DILARANG menulis format 'teks_asli -> terjemahan' atau catatan penjelasan):\n\n{leak_src}"
                 )
                 out1_leak, err1_leak = self._call_api(
                     self.tier1_model,
                     leak_prompt,
-                    self.get_system_prompt(is_adult=True, source_text=text),
+                    self.get_system_prompt(is_adult=True, source_text=leak_src),
                     url=self.tier1_url,
                     api_key=self.tier1_api_key,
-                    source_raw=text,
+                    source_raw=leak_src,
                     expected_lines=expected_lines
                 )
                 if out1_leak:
                     return out1_leak, f"Tier 1 (Anti-Leak) [{self.tier1_model}]{err1_leak.removeprefix('ok')}"
                 t1_err = err1_leak
-            else:
-                t1_err = err1
             failures[f"Tier 1 ({self.tier1_model} @ {self.tier1_url})"] = t1_err
         else:
             failures["Tier 1"] = "Model / URL tidak dikonfigurasi"
