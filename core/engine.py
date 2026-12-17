@@ -461,6 +461,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
 2. NATURAL & LITERARY FLUENCY:
    - Terjemahan dalam {self.target_lang} harus mengalir luwes, gramatikal (imbuhan dan struktur kalimat wajar tanpa bentukan kata rancu), indah, dan komunikatif dalam tata bahasa {self.target_lang} yang alami, BUKAN terjemahan kamus kaku kata per kata.
    - Sesuaikan urutan kalimat, penempatan gelar/honorifik, idiom, dan istilah umum agar wajar dalam {self.target_lang}, tanpa menyisipkan kata seruan/filler bahasa ketiga (misal frasa bahasa Inggris ketika {self.source_lang} dan {self.target_lang} bukan bahasa Inggris) atau kode sumber yang belum diterjemahkan.
+   - ADAPTASI SLANG CHAT, EMOTIKON & EFEK SUARA (SFX): Singkatan internet/chat bahasa sumber (seperti akronim konsonan atau jargon forum), emotikon kultural sumber (misal ';;', 'ㅋㅋ', 'ㅠㅠ', atau sejenisnya), serta efek suara/onomatope (SFX) JANGAN disalin mentah atau diromanisasi kaku; wajib diadaptasi maknanya menjadi ungkapan percakapan, tanda baca, dan efek suara yang alami dalam {self.target_lang}.
    - Pertahankan sudut pandang (kata ganti orang pertama/ketiga serta gaya bicara tokoh) secara konsisten sepanjang adegan; jangan meloncat ganti kata ganti secara acak.
    - PENTING: Keluwesan gaya bahasa TIDAK BOLEH mengorbankan ketepatan makna inti konteks aslinya!
 3. INTEGRITAS TEKS LENGKAP:
@@ -540,21 +541,17 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             clean_text = re.sub(r'(?i)\n*(?:\*\*|###)?\s*(?:catatan(?:\s+istilah|\s+penerjemah|\s+tambahan)?|glosarium|translator[\'’]?s?\s*notes?):.*$', '', text, flags=re.DOTALL).strip()
 
             hanzi_src = len(re.findall(r'[\u4e00-\u9fff]', source_text))
-            hangul_src = len(re.findall(r'[\uac00-\ud7a3]', source_text))
-
             hanzi_out = len(re.findall(r'[\u4e00-\u9fff]', clean_text))
-            hangul_out = len(re.findall(r'[\uac00-\ud7a3]', clean_text))
+            hangul_out = len(re.findall(r'[\uac00-\ud7a3\u3130-\u318f\u1100-\u11ff]', clean_text))
 
             # Deteksi kebocoran: jika naskah sumber tidak mengandung Hanzi/Hangul,
-            # maka output tidak boleh memuat lebih dari 3 karakter asing.
+            # maka output tidak boleh memuat karakter asing tsb.
             if hanzi_src == 0 and hanzi_out > 3:
                 return True
             elif hanzi_src > 0 and hanzi_out > hanzi_src + 5:
                 return True
 
-            if hangul_src == 0 and hangul_out > 3:
-                return True
-            elif hangul_src > 0 and hangul_out > 5:
+            if hangul_out > 0:
                 return True
 
             # Deteksi kebocoran bahasa Inggris jika target adalah Bahasa Indonesia

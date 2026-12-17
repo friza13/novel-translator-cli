@@ -182,7 +182,7 @@ def run_quality_audit(raw_chapters: List[Dict[str, Any]], cache: NovelCache, nov
         if check_latin_target:
             if re.search(r'[\u4e00-\u9fff]', full_text):
                 ch_issues.append("Karakter Hanzi")
-            if re.search(r'[\uac00-\ud7a3]', full_text):
+            if re.search(r'[\uac00-\ud7a3\u3130-\u318f\u1100-\u11ff]', full_text):
                 ch_issues.append("Karakter Hangul")
 
         if any(h in full_text for h in ["&#160;", "&nbsp;", "&amp;#160;"]):
@@ -254,7 +254,7 @@ def _validate_translated_title(raw_cand: str) -> str:
         return ""
     if any(r in cand.lower() for r in REFUSAL_TERMS):
         return ""
-    if re.search(r'[\uac00-\ud7a3\u4e00-\u9fff]', cand):
+    if re.search(r'[\uac00-\ud7a3\u3130-\u318f\u1100-\u11ff\u4e00-\u9fff]', cand):
         return ""
     return cand
 
