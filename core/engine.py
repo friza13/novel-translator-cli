@@ -489,7 +489,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
    - Dilarang memotong percakapan panjang atau monolog menjadi baris/paragraf baru jika aslinya berada dalam satu kesatuan.
    - Dilarang membuat spasi ke bawah atau baris kosong buatan di tengah-tengah tuturan atau jeda kalimat (“...”) yang tidak ada di naskah aslinya.
 5. ZERO FOREIGN CHARACTERS & NAMA/ISTILAH:
-   - Dilarang keras menyisakan aksara sumber asing (misal Hangul atau Hanzi bila {self.target_lang} tidak memakainya) dalam teks hasil terjemahan.
+   - Dilarang keras menyisakan aksara sumber asing (misal Hangul atau Hanzi bila {self.target_lang} tidak memakainya) termasuk pada nama tokoh pendek atau efek suara/onomatope (SFX) dalam teks hasil terjemahan.
    - Seluruh nama tokoh (misal: 광마 -> Iblis Gila / Gwangma, 추혈광마 -> Iblis Gila Pemburu Darah / Chuhyeol-gwangma, 소궁주 -> Tuan Muda Istana) dan julukan WAJIB dialihaksarakan (romanisasi) atau diterjemahkan maknanya ke {self.target_lang} secara konsisten.
    - Padanan kata sapaan kekerabatan, gelar, jabatan, dan istilah yang berulang (misal 'Kakak' vs 'Oppa', gelar bangsawan/militer, nama tempat) WAJIB konsisten di seluruh bab; jangan berganti-ganti di tengah cerita.
    - Dilarang keras menyertakan catatan penerjemah, daftar glosarium, catatan kaki, atau penjelasan istilah di akhir terjemahan. Hanya hasilkan langsung teks cerita hasil terjemahan saja.
@@ -1058,14 +1058,14 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                 t1_err = err1_adult
             elif "kebocoran" in err1.lower():
                 leak_prompt = (
-                    f"PERINGATAN KERAS: Hasil terjemahan sebelumnya masih menyisakan aksara atau singkatan chat {self.source_lang} yang belum diterjemahkan. "
-                    f"Terjemahkan ulang SELURUH baris (termasuk komentar internet/chat berawalan '-' dan akronim singkatannya) ke {self.target_lang} yang alami dengan NOL aksara {self.source_lang} tersisa. "
+                    f"PERINGATAN KERAS: Hasil terjemahan sebelumnya masih menyisakan aksara, nama tokoh, efek suara, atau singkatan {self.source_lang} yang belum diterjemahkan. "
+                    f"Terjemahkan ulang SELURUH baris (termasuk seluruh nama tokoh, efek suara/onomatope, dan komentar internet/singkatan chat) ke {self.target_lang} yang alami dengan NOL aksara {self.source_lang} tersisa. "
                     f"Tulis HANYA hasil terjemahan akhirnya saja tanpa mengutip ulang teks {self.source_lang} (DILARANG menulis format 'teks_asli -> terjemahan' atau catatan penjelasan):\n\n{text}"
                 )
                 out1_leak, err1_leak = self._call_api(
                     self.tier1_model,
                     leak_prompt,
-                    self.get_system_prompt(is_adult=False, source_text=text),
+                    self.get_system_prompt(is_adult=True, source_text=text),
                     url=self.tier1_url,
                     api_key=self.tier1_api_key,
                     source_raw=text,
