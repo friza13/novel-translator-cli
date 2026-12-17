@@ -1006,7 +1006,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
             elif "kebocoran" in err1.lower():
                 leak_prompt = (
                     f"PERINGATAN KERAS: Hasil terjemahan sebelumnya masih menyisakan aksara atau singkatan chat {self.source_lang} yang belum diterjemahkan. "
-                    f"Terjemahkan ulang SELURUH baris (termasuk komentar internet/chat berawalan '-' dan akronim singkatannya) ke {self.target_lang} yang alami dengan NOL aksara {self.source_lang} tersisa:\n\n{text}"
+                    f"Terjemahkan ulang SELURUH baris (termasuk komentar internet/chat berawalan '-' dan akronim singkatannya) ke {self.target_lang} yang alami dengan NOL aksara {self.source_lang} tersisa. "
+                    f"Tulis HANYA hasil terjemahan akhirnya saja tanpa mengutip ulang teks {self.source_lang} (DILARANG menulis format 'teks_asli -> terjemahan' atau catatan penjelasan):\n\n{text}"
                 )
                 out1_leak, err1_leak = self._call_api(
                     self.tier1_model,
