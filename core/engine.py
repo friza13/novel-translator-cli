@@ -778,12 +778,18 @@ ABSOLUTE TRANSLATION PRINCIPLES:
                         self.rate_limiter.trigger_cooldown(backoff_s)
                         time.sleep(backoff_s)
                         continue
-                elif e.code == 503:
-                    last_error = "HTTP 503 Service Unavailable / Limit Neurons Habis"
-                elif e.code in (500, 502, 504):
-                    last_error = f"HTTP {e.code} Gateway / Server Error"
+                elif e.code in (500, 502, 503, 504):
+                    last_error = (
+                        "HTTP 503 Service Unavailable / Limit Neurons Habis"
+                        if e.code == 503 else f"HTTP {e.code} Gateway / Server Error"
+                    )
+                    if not is_local and attempt < min(max_attempts - 1, 3):
+                        time.sleep(min(15.0, 2.5 * (attempt + 1)) + random.uniform(0.3, 1.2))
+                        continue
+                    break
                 elif e.code in (401, 403):
                     last_error = f"HTTP {e.code} Auth Error / API Key Ditolak"
+                    break
                 else:
                     last_error = f"HTTP {e.code} Error"
                 if attempt >= 1:
