@@ -163,7 +163,8 @@ class TranslationEngine:
         self.replacements = config.get("replacements", {})
 
         self.glossary: List[Dict[str, Any]] = []
-        self._compiled_alias_rules: List[Tuple[re.Pattern, str]] = []
+        self._glossary_map: Dict[str, str] = {}
+        self._glossary_regex: Optional[re.Pattern] = None
         self.set_glossary(config.get("glossary") or [])
 
         self.rpm = max(0, int(config.get("rpm", 0) or 0))
@@ -192,9 +193,9 @@ class TranslationEngine:
             self.temperature = max(0.0, min(2.0, float(temperature)))
 
     def set_glossary(self, entries: List[Dict[str, Any]]) -> None:
-        """Menyetel glosarium istilah per-novel dan menyusun aturan normalisasi pasca-TL."""
+        """Menyetel glosarium istilah per-novel dan menyusun aturan normalisasi pasca-TL (single-pass aman)."""
         cleaned: List[Dict[str, Any]] = []
-        alias_pairs: List[Tuple[str, str]] = []
+        token_map: Dict[str, str] = {}
         for item in entries or []:
             if not isinstance(item, dict):
                 continue
@@ -202,28 +203,44 @@ class TranslationEngine:
             tgt = str(item.get("target") or "").strip()
             if not src or not tgt:
                 continue
-            aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip() and str(a).strip() != tgt]
+            aliases = [
+                str(a).strip() for a in (item.get("aliases") or [])
+                if str(a).strip()
+                and str(a).strip().lower() != tgt.lower()
+                and not re.search(r'[\uac00-\ud7a3\u3130-\u318f\u4e00-\u9fff\u3040-\u30ff]', str(a))
+            ]
             cleaned.append({"source": src, "target": tgt, "aliases": aliases})
-            for a in aliases:
-                alias_pairs.append((a, tgt))
+            token_map[tgt.lower()] = tgt
+
+        for item in cleaned:
+            tgt = item["target"]
+            for alias in item["aliases"]:
+                a_low = alias.lower()
+                if a_low not in token_map:
+                    token_map[a_low] = tgt
 
         self.glossary = cleaned
-        alias_pairs.sort(key=lambda x: len(x[0]), reverse=True)
-        compiled: List[Tuple[re.Pattern, str]] = []
-        for alias, tgt in alias_pairs:
-            prefix = r'(?<!\w)' if alias[0].isalnum() else ''
-            suffix = r'(?!\w)' if alias[-1].isalnum() else ''
-            compiled.append((re.compile(f"{prefix}{re.escape(alias)}{suffix}", re.IGNORECASE), tgt))
-        self._compiled_alias_rules = compiled
+        self._glossary_map: Dict[str, str] = {}
+        self._glossary_regex: Optional[re.Pattern] = None
+
+        if any(item["aliases"] for item in cleaned) and token_map:
+            ordered = sorted(token_map.keys(), key=len, reverse=True)
+            patterns = []
+            for key in ordered:
+                prefix = r'(?<!\w)' if key[0].isalnum() else ''
+                suffix = r'(?!\w)' if key[-1].isalnum() else ''
+                patterns.append(f"{prefix}{re.escape(key)}{suffix}")
+                self._glossary_map[key] = token_map[key]
+            self._glossary_regex = re.compile("|".join(patterns), re.IGNORECASE)
 
     def normalize_glossary_output(self, text: str) -> str:
-        """Menyeragamkan variasi istilah yang tidak konsisten sesuai alias glosarium (0 token tambahan)."""
-        if not text or not self._compiled_alias_rules:
+        """Menyeragamkan variasi istilah dalam satu kali pass regex (0 token tambahan, bebas penggandaan)."""
+        if not text or not self._glossary_regex:
             return text
-        out = text
-        for pattern, target in self._compiled_alias_rules:
-            out = pattern.sub(target, out)
-        return out
+        return self._glossary_regex.sub(
+            lambda m: self._glossary_map.get(m.group(0).lower(), m.group(0)),
+            text
+        )
 
     def _format_glossary_prompt(self, source_text: str = "", max_entries: int = 35) -> str:
         """Menyusun daftar glosarium super ringkas (hemat token, ramah model kecil)."""
@@ -897,11 +914,15 @@ ABSOLUTE TRANSLATION PRINCIPLES:
         is_local = "127.0.0.1" in self.tier1_url or "localhost" in self.tier1_url
         joined = "\n".join(f"- {src} => {tl}" for src, tl in sample_pairs[:40])
         prompt = (
-            f"Ekstrak maksimal {max_terms} istilah kunci yang paling sering berulang dan wajib konsisten "
-            f"(nama tokoh, marga/keluarga, gelar/jabatan, panggilan kekerabatan seperti Kakak/Oppa, "
-            f"atau istilah khas dunia cerita) dari pasangan teks {self.source_lang} => {self.target_lang} berikut.\n"
+            f"Ekstrak maksimal {max_terms} NAMA KHUSUS (Proper Nouns) & istilah dunia cerita yang paling penting "
+            f"(nama lengkap tokoh, marga/klan/organisasi, tempat/lokasi khusus, nama skill/monster/sistem) "
+            f"dari pasangan teks {self.source_lang} => {self.target_lang} berikut.\n"
+            f"ATURAN KETAT:\n"
+            f"- DILARANG memasukkan kata kerja, kata sifat, kata benda umum sehari-hari, atau judul bab umum.\n"
+            f"- DILARANG memisahkan nama lengkap dan bentuk berimbuhan/sapaan pendeknya menjadi dua entri bertentangan (cukup 1 entri nama lengkap resmi).\n"
+            f"- Field 'aliases' HANYA boleh berisi variasi romanisasi/ejaan yang salah dalam {self.target_lang} (tanpa aksara {self.source_lang}, dan jangan memasukkan nama pendek biasa jika nama pendek memang sengaja dipakai di cerita).\n"
             f"Balas HANYA dengan JSON array valid berisi objek: "
-            f'[{{"source": "<istilah asli>", "target": "<terjemahan paling tepat & konsisten>", "aliases": ["<variasi salah/lain jika ada>"]}}].\n\n'
+            f'[{{"source": "<istilah asli>", "target": "<terjemahan paling tepat & konsisten>", "aliases": ["<variasi ejaan salah jika ada>"]}}].\n\n'
             f"{joined}"
         )
         payload: Dict[str, Any] = {
