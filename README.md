@@ -69,7 +69,7 @@ TL_script_novel/
    * Tanpa flag tambahan (atau `--advance off`), perilaku skrip **100% memakai setelan default `.env`**: `chunk_size=35`, `workers=4`, `rpm=0`, tanpa batas 1-bab, judul terpisah, `max_tokens` bawaan, `reasoning_effort=auto`, dan `temperature=0.3`.
 2. **`Otomatis / Rekomendasi` (`--advance auto` atau `--auto-tune`)**:
    * Membaca metadata model Tier 1 dari `/v1/models` (`context_length`, `max_tokens`, keluarga model `deepseek`/`gemini`/`llama`/`qwen`/dll.; fallback ke heuristik keluarga model jika tidak tercantum).
-   * Menyetel `chunk_size` di rentang aman **75–120 paragraf/chunk** dan mode **1 bab penuh = 1 request** untuk bab pendek ($\le 90$–$150$ paragraf tergantung context/RPM) agar prosa tetap tajam 1:1 tanpa *clumping*.
+   * Menyetel `chunk_size` di rentang aman **80–120 paragraf/chunk** dan mode **1 bab penuh = 1 request** untuk bab pendek ($\le 100$–$150$ paragraf tergantung context/keluarga model) agar prosa tetap tajam 1:1 tanpa *clumping*.
    * Mengaktifkan **Hemat Request Judul** (`[[JUDUL_BAB]]: ...` digabung ke chunk ke-1) dan menyesuaikan `workers` bila `--rpm` aktif.
 3. **`Manual` (`--advance manual` atau atur langsung spek di CLI/TUI)**:
    * Anda mengontrol penuh seluruh parameter TL tanpa ditimpa Auto-Tune: `RPM`, `Chunk Size`, `Batas 1 Bab = 1 Req`, `Hemat Judul`, `Max Output Tokens`, `Reasoning Effort` (`auto`/`off`/`none`/`minimal`/`low`/`medium`/`high`), `Temperature`, `Workers`, dan `Model Tier 1`.
@@ -158,7 +158,7 @@ Setelah memilih novel (atau volume Light Novel pada **Level 1.5**), masuk ke **N
  Judul Novel : Contoh Web Novel (contoh_web_novel)
  Bahasa      : [Korean -> Indonesian]
  Progres     : 10 / 210 Bab (4.8% Selesai)
- Workers     : 2 Thread | Chunk: 75 | RPM: 27 RPM | Advance: ON (Otomatis)
+ Workers     : 2 Thread | Chunk: 120 | RPM: 27 RPM | Advance: ON (Otomatis)
  Model T1    : primary-model | Glosarium: 10 istilah
  Lokasi Out  : /path/to/output/indo
 ================================================================================

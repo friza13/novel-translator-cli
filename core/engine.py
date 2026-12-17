@@ -372,10 +372,7 @@ class TranslationEngine:
         # Batas aman 80-120 paragraf (atau 1 bab penuh <= 150) untuk model context besar
         # agar prosa tetap tajam 1:1 tanpa clumping / diringkas model.
         if ctx >= 200_000:
-            if rpm > 0:
-                chunk_size = 75
-                single_chapter_max = 90
-            elif family == "deepseek":
+            if family == "deepseek":
                 chunk_size = 80
                 single_chapter_max = 100
             else:
@@ -450,7 +447,9 @@ ABSOLUTE TRANSLATION PRINCIPLES:
    - Dilarang keras mengganti kata dengan sinonim yang mereduksi, membelokkan, atau mendistorsi makna asli.
    - Nada bicara (kasar, lembut, sarkas, formal, intim, atau manja) harus sepenuhnya mencerminkan maksud asli penulis.
 2. NATURAL & LITERARY FLUENCY:
-   - Terjemahan dalam {self.target_lang} harus mengalir luwes, indah, dan komunikatif, BUKAN terjemahan kamus kaku kata per kata.
+   - Terjemahan dalam {self.target_lang} harus mengalir luwes, indah, dan komunikatif dalam tata bahasa {self.target_lang} yang alami, BUKAN terjemahan kamus kaku kata per kata.
+   - Sesuaikan urutan kalimat, penempatan gelar/honorifik, idiom, dan istilah umum agar wajar dalam {self.target_lang}, tanpa menyisakan kata asing yang tidak perlu atau kode pihak sumber yang belum diterjemahkan.
+   - Pertahankan sudut pandang (kata ganti tokoh) dan gaya bicara secara konsisten sepanjang adegan.
    - PENTING: Keluwesan gaya bahasa TIDAK BOLEH mengorbankan ketepatan makna inti konteks aslinya!
 3. INTEGRITAS TEKS LENGKAP:
    - Dilarang memotong, meringkas, menghilangkan baris, atau mengarang (halusinasi) adegan baru.
@@ -460,8 +459,8 @@ ABSOLUTE TRANSLATION PRINCIPLES:
    - Dilarang memotong percakapan panjang atau monolog menjadi baris/paragraf baru jika aslinya berada dalam satu kesatuan.
    - Dilarang membuat spasi ke bawah atau baris kosong buatan di tengah-tengah tuturan atau jeda kalimat (“...”) yang tidak ada di naskah aslinya.
 5. ZERO FOREIGN CHARACTERS & NAMA/ISTILAH:
-   - Dilarang keras menyisakan aksara Hangul (Korea) atau Hanzi (Mandarin) dalam teks hasil terjemahan.
-   - Seluruh nama tokoh (misal: 광마 -> Iblis Gila / Gwangma, 추혈광마 -> Iblis Gila Pemburu Darah / Chuhyeol-gwangma, 소궁주 -> Tuan Muda Istana) dan julukan WAJIB dialihaksarakan (romanisasi) atau diterjemahkan maknanya ke Bahasa Indonesia secara konsisten.
+   - Dilarang keras menyisakan aksara sumber asing (misal Hangul atau Hanzi bila {self.target_lang} tidak memakainya) dalam teks hasil terjemahan.
+   - Seluruh nama tokoh (misal: 광마 -> Iblis Gila / Gwangma, 추혈광마 -> Iblis Gila Pemburu Darah / Chuhyeol-gwangma, 소궁주 -> Tuan Muda Istana) dan julukan WAJIB dialihaksarakan (romanisasi) atau diterjemahkan maknanya ke {self.target_lang} secara konsisten.
    - Padanan kata sapaan kekerabatan, gelar, jabatan, dan istilah yang berulang (misal 'Kakak' vs 'Oppa', gelar bangsawan/militer, nama tempat) WAJIB konsisten di seluruh bab; jangan berganti-ganti di tengah cerita.
    - Dilarang keras menyertakan catatan penerjemah, daftar glosarium, catatan kaki, atau penjelasan istilah di akhir terjemahan. Hanya hasilkan langsung teks cerita hasil terjemahan saja.
 6. PRESERVASI TANDA BACA KHUSUS:
@@ -470,7 +469,7 @@ ABSOLUTE TRANSLATION PRINCIPLES:
      * Tanda -- atau — (em-dash, jeda bicara, terbata-bata, atau kalimat yang terputus tiba-tiba).
      * Tanda 『...』, 「...」, [...], (...), dan tanda gelombang ~.
    - Dilarang keras menghapus atau mengubah tanda baca khusus ini menjadi tanda kutip biasa.
-6. PRESERVASI ILUSTRASI BUKU (ZERO-DROP):
+7. PRESERVASI ILUSTRASI BUKU (ZERO-DROP):
    - Jika menemukan baris berbentuk [ILUSTRASI: nama_file] atau [ILLUSTRATION: nama_file], baris tersebut adalah penanda letak gambar ilustrasi naskah.
    - WAJIB pertahankan baris tersebut persis apa adanya pada posisi urutan aslinya tanpa diterjemahkan, diubah, atau dihapus."""
 
